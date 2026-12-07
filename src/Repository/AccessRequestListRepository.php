@@ -32,6 +32,20 @@ class AccessRequestListRepository extends ServiceEntityRepository
     }
 
     /**
+     * One list, only if the user can see it: their own, or shared by their
+     * organization. Null covers both "does not exist" and "not visible".
+     */
+    public function findOneVisibleToUser(Uuid $id, User $user): ?AccessRequestList
+    {
+        return $this->createVisibleQueryBuilder($user)
+            ->andWhere('l.id = :listId')
+            ->setParameter('listId', $id, UuidType::NAME)
+            ->setMaxResults(1)
+            ->getQuery()
+            ->getOneOrNullResult();
+    }
+
+    /**
      * @return array<string, int>
      */
     public function getItemCountsForUser(User $user): array
