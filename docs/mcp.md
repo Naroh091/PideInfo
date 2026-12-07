@@ -78,6 +78,8 @@ Si se omite `grant_types`, el cliente se registra con `['authorization_code', 'r
 | `get_complaint_draft`        | mcp:read       | Devuelve la reclamación asociada a una solicitud (si existe).                    |
 | `list_complaints`            | mcp:read       | Lista paginada de reclamaciones del usuario, filtrable por estado.               |
 | `list_user_documents`        | mcp:read       | Lista documentos con URI MCP `pideinfo://document/{uuid}`.                       |
+| `list_request_lists`         | mcp:read       | Listas de solicitudes del usuario (propias y compartidas por su organización) con el nº de solicitudes visibles de cada una. |
+| `get_request_list`           | mcp:read       | Una lista y sus solicitudes (paginadas, en el orden de la lista). Solo incluye las solicitudes que el usuario puede ver; una lista ajena privada responde igual que una inexistente. |
 | `read_document`              | mcp:documents  | Lee un documento: mode=text devuelve el texto **completo** extraído (PDF → texto, plano → texto); mode=url devuelve una pre-signed URL de descarga (expira en 15 minutos). Cachea el texto en `Document.fullText`. |
 | `read_request_documents`     | mcp:documents  | Lee todos los documentos de una solicitud en una sola llamada. mode=text devuelve texto; mode=url devuelve pre-signed URLs de descarga. Sin límite de documentos. |
 | `create_access_request`      | mcp:write      | Registra una solicitud **ya enviada** (`status = sent`, calcula plazo según `ApplicableLaw`, deja traza de creación). |
