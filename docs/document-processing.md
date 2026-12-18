@@ -184,6 +184,7 @@ La IA clasifica los documentos en estos tipos:
 | `audiencia` | Audiencia | Trámite de audiencia |
 | `ampliacion_reclamacion` | ComplaintExtension | Ampliación de reclamación |
 | `comunicacion_consejo_administracion` | ComplaintInterAdmin | Comunicación Consejo–Administración (requerimiento de remisión de expediente, justificante REGAGE de la administración ante el Consejo…) — procedural, sin efectos de estado |
+| `reiteracion_cumplimiento` | ComplianceReminder | Reiteración de cumplimiento — comunicación de oficio del Consejo al ciudadano: ha reiterado a la administración el cumplimiento de una resolución estimatoria vencido el plazo — procedural, sin efectos de estado |
 | `recurso_contencioso` (`recurso_contencioso_administrativo`) | CourtAppeal | Recurso contencioso-administrativo — fija `courtStatus = in_court` |
 | `sentencia` | CourtRuling | Sentencia judicial — `courtOutcome` estimatorio/parcial ⇒ `court_granted`; desestimatorio/inadmision ⇒ `court_denied`; sin fallo ⇒ solo timeline |
 | `auto_judicial` (`auto`, `providencia`) | CourtOrder | Auto / providencia — solo timeline |
@@ -264,6 +265,7 @@ Una vez que un documento se enlaza a una solicitud, el handler actualiza la soli
 | Audiencia | Asegura que existe la reclamación, registra entrada en el timeline |
 | ComplaintExtension | Asegura que existe la reclamación, registra entrada en el timeline |
 | ComplaintInterAdmin | Asegura que existe la reclamación; solo timeline (sin cambio de estado ni notificación) |
+| ComplianceReminder | Asegura que existe la reclamación; solo timeline (sin cambio de estado, plazo ni notificación) |
 | CourtAppeal | `courtStatus` → `in_court` vía `AccessRequestManager::changeStatus` |
 | CourtRuling | `courtStatus` → `court_granted`/`court_denied` según `courtOutcome`; sin fallo, solo timeline |
 | CourtOrder / CourtHearingNotice / CourtOther / Court | Solo timeline (`statusType = courtStatus`) |
