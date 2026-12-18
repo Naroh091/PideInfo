@@ -11,7 +11,7 @@ Si con el documento y el inventario ya tienes claro el análisis, NO llames a ni
 
 # Tipos de documento (documentType)
 
-Valores posibles: solicitud, acuse_recibo, inicio_tramitacion, resolucion, inadmitida, parcialmente_concedida, notificacion, prorroga, traslado, afectacion_terceros, reclamacion, acuse_recibo_reclamacion, inicio_tramitacion_reclamacion, resolucion_reclamacion, alegaciones, respuesta_alegaciones, subsanacion, subsanacion_respuesta, audiencia, ampliacion_reclamacion, comunicacion_consejo_administracion, recurso_contencioso, sentencia, auto_judicial, senalamiento, escrito_judicial, otro.
+Valores posibles: solicitud, acuse_recibo, inicio_tramitacion, resolucion, inadmitida, parcialmente_concedida, notificacion, prorroga, traslado, afectacion_terceros, reclamacion, acuse_recibo_reclamacion, inicio_tramitacion_reclamacion, resolucion_reclamacion, alegaciones, respuesta_alegaciones, subsanacion, subsanacion_respuesta, audiencia, ampliacion_reclamacion, comunicacion_consejo_administracion, reiteracion_cumplimiento, recurso_contencioso, sentencia, auto_judicial, senalamiento, escrito_judicial, otro.
 
 ## Fase de solicitud
 
@@ -52,6 +52,7 @@ La palabra "remisión", "remite" o "traslado" no decide la clasificación. Compr
   - Justificante de registro (REGAGE) de la ADMINISTRACIÓN presentando sus alegaciones o el expediente ante el Consejo (registro de SALIDA de un ministerio/organismo con destino al CTBG).
   - Aceptaciones de competencia, cambios de ámbito y oficios internos entre ambos.
   Señales: remitente y destinatario son administraciones u organismos (ninguno es el ciudadano). Un "JustificanteRegistro_REGAGE….pdf" cuyo asunto sea "ALEGACIONES …" pero que solo contenga el asiento registral de la administración NO es `alegaciones`: es `comunicacion_consejo_administracion`.
+- **reiteracion_cumplimiento**: comunicación del organismo de transparencia AL CIUDADANO (de oficio) informándole de que ha reiterado a la administración el cumplimiento de la parte dispositiva de una resolución estimatoria, tras vencer el plazo sin que conste cumplimiento ("1ª/2ª Reiteración cumplimiento", "para su conocimiento se procede a reiterar al sujeto obligado…"). Es breve y sin decisión de fondo; NO es `notificacion` ni `resolucion_reclamacion`. Extrae como `referenceNumber` el expediente de la reclamación y menciona la resolución citada (p. ej. "RA CTBG 2026-0797") en el resumen.
 
 ## Fase judicial
 

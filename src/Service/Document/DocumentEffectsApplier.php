@@ -408,6 +408,18 @@ final class DocumentEffectsApplier
                 );
                 break;
 
+            case DocumentType::ComplianceReminder:
+                // El Consejo informa al ciudadano de que ha reiterado de oficio
+                // a la administración el cumplimiento de la resolución. Solo
+                // timeline: no altera estado ni plazos (from == to, sin
+                // notificación).
+                $this->ensureComplaint($accessRequest);
+                $this->recordStatusChange(
+                    $accessRequest, 'complaint', $accessRequest->getComplaintStatus(),
+                    $analysis['summary'] ?? 'El Consejo reitera a la administración el cumplimiento de la resolución', $eventDate
+                );
+                break;
+
             case DocumentType::CourtAppeal:
                 // changeStatus valida, escribe historial, notifica y flushea.
                 $this->accessRequestManager->changeStatus(

@@ -23,6 +23,7 @@ final class DocumentTypeProceduralTest extends TestCase
         yield 'inicio tramitación reclamación' => [DocumentType::ComplaintProcessingStart];
         yield 'prórroga' => [DocumentType::Extension];
         yield 'ampliación de reclamación' => [DocumentType::ComplaintExtension];
+        yield 'reiteración de cumplimiento' => [DocumentType::ComplianceReminder];
         yield 'traslado a otro órgano' => [DocumentType::Redirection];
         yield 'afectación derechos terceros' => [DocumentType::ThirdPartyRights];
     }

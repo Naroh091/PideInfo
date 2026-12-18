@@ -22,6 +22,7 @@ enum DocumentType: string
     case Audiencia = 'audiencia';
     case ComplaintExtension = 'complaint_extension';
     case ComplaintInterAdmin = 'comunicacion_consejo_administracion';
+    case ComplianceReminder = 'reiteracion_cumplimiento';
     case Court = 'court';
     case CourtAppeal = 'court_appeal';
     case CourtRuling = 'court_ruling';
@@ -53,6 +54,7 @@ enum DocumentType: string
             self::Audiencia => 'Trámite de audiencia',
             self::ComplaintExtension => 'Ampliación de reclamación',
             self::ComplaintInterAdmin => 'Comunicación Consejo–Administración',
+            self::ComplianceReminder => 'Reiteración de cumplimiento',
             self::Court => 'Documento judicial',
             self::CourtAppeal => 'Recurso contencioso-administrativo',
             self::CourtRuling => 'Sentencia judicial',
@@ -99,6 +101,7 @@ enum DocumentType: string
             self::Audiencia,
             self::ComplaintExtension,
             self::ComplaintInterAdmin,
+            self::ComplianceReminder,
         ], true);
     }
 
@@ -166,6 +169,7 @@ enum DocumentType: string
             self::Redirection,              // Traslado a otro órgano
             self::ThirdPartyRights,         // Afectación derechos terceros
             self::ComplaintInterAdmin,      // Comunicación Consejo–Administración
+            self::ComplianceReminder,       // Reiteración de cumplimiento (de oficio)
         ], true);
     }
 
@@ -199,6 +203,7 @@ enum DocumentType: string
             'audiencia' => self::Audiencia,
             'ampliacion_reclamacion' => self::ComplaintExtension,
             'comunicacion_consejo_administracion' => self::ComplaintInterAdmin,
+            'reiteracion_cumplimiento' => self::ComplianceReminder,
             'recurso_contencioso' => self::CourtAppeal,
             'recurso_contencioso_administrativo' => self::CourtAppeal,
             'sentencia' => self::CourtRuling,

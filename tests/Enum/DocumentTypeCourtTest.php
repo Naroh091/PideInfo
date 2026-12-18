@@ -68,10 +68,18 @@ final class DocumentTypeCourtTest extends TestCase
         $this->assertFalse(DocumentType::ComplaintInterAdmin->isCourtRelated());
     }
 
+    public function testComplianceReminderIsComplaintRelatedAndProcedural(): void
+    {
+        $this->assertTrue(DocumentType::ComplianceReminder->isComplaintRelated());
+        $this->assertTrue(DocumentType::ComplianceReminder->isProcedural());
+        $this->assertFalse(DocumentType::ComplianceReminder->isCourtRelated());
+    }
+
     /** @return iterable<string, array{string, DocumentType}> */
     public static function aiValues(): iterable
     {
         yield 'comunicación Consejo–Administración' => ['comunicacion_consejo_administracion', DocumentType::ComplaintInterAdmin];
+        yield 'reiteración de cumplimiento' => ['reiteracion_cumplimiento', DocumentType::ComplianceReminder];
         yield 'recurso contencioso' => ['recurso_contencioso', DocumentType::CourtAppeal];
         yield 'recurso contencioso (alias largo)' => ['recurso_contencioso_administrativo', DocumentType::CourtAppeal];
         yield 'sentencia' => ['sentencia', DocumentType::CourtRuling];
@@ -91,6 +99,7 @@ final class DocumentTypeCourtTest extends TestCase
     public function testLabels(): void
     {
         $this->assertSame('Comunicación Consejo–Administración', DocumentType::ComplaintInterAdmin->label());
+        $this->assertSame('Reiteración de cumplimiento', DocumentType::ComplianceReminder->label());
         $this->assertSame('Recurso contencioso-administrativo', DocumentType::CourtAppeal->label());
         $this->assertSame('Sentencia judicial', DocumentType::CourtRuling->label());
         $this->assertSame('Auto / providencia', DocumentType::CourtOrder->label());
