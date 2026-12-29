@@ -1,0 +1,31 @@
+{# One notification row, exactly as the inbox rendered it before grouping.
+   Params: notification, macros, show_title (default true), analyzed (default false:
+   document_imported row already counted through its agent batch). #}
+{% import 'components/_notification_macros.html.twig' as macros %}
+{% set show_title = show_title ?? true %}
+<a href="{{ path('app_notificaciones_read', {id: notification.id}) }}"
+   class="dash-timeline-item group {{ not notification.read ? 'dash-timeline-unread' : '' }}"
+   data-notification-id="{{ notification.id }}">
+    <div class="dash-timeline-dot {{ notification.alertLevel == 'warning' ? 'dash-dot-warn' : '' }}">
+        <i data-lucide="{{ notification.icon }}" class="w-3.5 h-3.5"></i>
+    </div>
+    <div class="flex-1 min-w-0 py-4">
+        {% if show_title and notification.accessRequest %}
+            <p class="text-xs font-medium text-primary-600 truncate mb-0.5">{{ notification.accessRequest.title }}</p>
+        {% endif %}
+        <p class="text-sm text-slate-700 leading-relaxed {{ not notification.read ? 'font-medium' : '' }}">
+            {{ notification.message }}
+        </p>
+        {{ macros.status_transition(notification) }}
+        <div class="flex items-center gap-2 mt-1.5">
+            <span class="text-xs text-slate-400">{{ notification.createdAt|date('d/m/Y H:i') }}</span>
+            <span class="text-xs px-1.5 py-0.5 rounded bg-slate-50 text-slate-400">{{ notification.typeLabel }}</span>
+            {% if analyzed ?? false %}
+                <span class="text-xs px-1.5 py-0.5 rounded bg-slate-50 text-slate-400" title="Mismo documento que el aviso de descarga del agente">analizado</span>
+            {% endif %}
+        </div>
+    </div>
+    {% if not notification.read %}
+        <span class="w-2 h-2 rounded-full bg-primary-500 flex-shrink-0 mt-5"></span>
+    {% endif %}
+</a>

@@ -8,6 +8,7 @@ The flow of complaints when the request response is not what the user expects is
 The public no-account drafting flow (/redactar, anonymous drafts + claim) is in docs/anonymous-drafting.md
 The document processing is in docs/document-processing.md
 The inbound email pipeline is in docs/inbound-email.md
+The grouped notification inbox (/notificaciones, read-only grouping per request + 1 h window, agent batch fusion) is in docs/notifications.md
 The MCP server (HTTP transport + OAuth2) is in docs/mcp.md
 The Elasticsearch-backed resolution search is in docs/search.md
 The legal framework (legalize-es corpus, `find_law`/`search_legislation`/`read_law_articles`) is in docs/legal-framework.md
