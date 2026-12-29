@@ -409,6 +409,18 @@ el texto entero. Mientras se genera lleva `.is-generating`: punto del hilo
 latiendo, barra `.version-progress` (avance real + brillo) y chips
 `.version-chip--busy` punteados; todo se para con `prefers-reduced-motion`.
 
+### Bandeja de notificaciones agrupada
+
+`/notificaciones` agrupa por solicitud con una ventana encadenada de 1 h
+(docs/notifications.md). Cada grupo de varias notificaciones es una tarjeta
+`<details class="notif-group">`: el `<summary>` usa la misma fila
+`.dash-timeline-item` (punto con Lucide `layers`, ámbar si algún miembro es
+`warning`), con píldoras de conteo por tipo, la transición inicial → final con
+`status_transition_pair` y un chevron que gira al abrir. El detalle
+(`.notif-group-detail`) repite las filas de `notifications/_item.html.twig` sin
+el título de la solicitud. Un grupo de una sola notificación es la fila de
+siempre. La cabecera dice «N grupos · M notificaciones».
+
 ## Interactividad
 
 **Alpine.js** para todo lo local: desplegables, modales, copiar al

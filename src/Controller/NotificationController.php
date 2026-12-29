@@ -4,6 +4,7 @@ namespace App\Controller;
 
 use App\Entity\UserNotification;
 use App\Repository\UserNotificationRepository;
+use App\Service\Notification\NotificationInbox;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
@@ -15,31 +16,24 @@ use Symfony\Component\Security\Http\Attribute\IsGranted;
 class NotificationController extends AbstractController
 {
     #[Route('/notificaciones', name: 'app_notificaciones_index')]
-    public function index(Request $request, UserNotificationRepository $repository): Response
+    public function index(Request $request, NotificationInbox $inbox): Response
     {
-        $user = $this->getUser();
         $type = $request->query->get('type');
+        if ($type === '') {
+            $type = null;
+        }
         $page = max(1, $request->query->getInt('page', 1));
-        $limit = 20;
 
-        $notifications = $repository->findByUser($user, $type, $page, $limit);
-        $total = $repository->countByUser($user, $type);
+        $result = $inbox->page($this->getUser(), $type, $page);
 
         return $this->render('notifications/index.html.twig', [
-            'notifications' => $notifications,
+            'groups' => $result->groups,
             'currentType' => $type,
-            'page' => $page,
-            'totalPages' => max(1, (int) ceil($total / $limit)),
-            'total' => $total,
-            'types' => [
-                UserNotification::TYPE_DOCUMENT_IMPORTED => 'Documentos importados',
-                UserNotification::TYPE_STATUS_CHANGED => 'Cambios de estado',
-                UserNotification::TYPE_REQUEST_CREATED => 'Solicitudes creadas',
-                UserNotification::TYPE_NOTIFICATION_ACCEPTED => 'Notificaciones aceptadas',
-                UserNotification::TYPE_COMMUNICATION_ACCEPTED => 'Comunicaciones aceptadas',
-                UserNotification::TYPE_AGENT_DOCUMENT_DOWNLOADED => 'Documentación importada',
-                UserNotification::TYPE_COMPLAINT_FILED => 'Reclamaciones presentadas',
-            ],
+            'page' => $result->page,
+            'totalPages' => $result->totalPages,
+            'totalGroups' => $result->totalGroups,
+            'total' => $result->totalNotifications,
+            'types' => NotificationInbox::TYPE_LABELS,
         ]);
     }
 

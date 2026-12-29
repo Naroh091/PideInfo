@@ -412,6 +412,23 @@ body {
   color: #f59e0b;
 }
 
+/* Grouped inbox card (/notificaciones): native <details>, keyboard-operable. */
+.notif-group > summary::-webkit-details-marker { display: none; }
+.notif-group > summary::marker { content: ''; }
+.notif-group > summary:focus-visible {
+  outline: 2px solid var(--color-primary-400);
+  outline-offset: -2px;
+}
+.notif-group-toggle svg,
+.notif-group-toggle i { transition: transform .15s ease; }
+.notif-group[open] .notif-group-toggle svg,
+.notif-group[open] .notif-group-toggle i { transform: rotate(180deg); }
+.notif-group-detail {
+  @apply bg-slate-50/50 border-l-2 border-slate-100;
+  margin-left: 1.6875rem;
+}
+.notif-group-detail .dash-timeline-item { padding-left: 1rem; }
+
 /* ── Home pública — rediseño «El derecho, subrayado» ──
    Papel/tinta + acción sky + marcador ámbar. Serif solo para títulos
    (DM Serif Display); la hoja usa Source Serif 4 y las cifras/etiquetas

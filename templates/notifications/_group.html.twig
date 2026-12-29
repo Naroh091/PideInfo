@@ -1,0 +1,64 @@
+{# Grouped card (>1 notification of the same request inside the chained window).
+   Summary = request title, date range, event count, per-type counts (fused agent
+   batches counted once), first → last status. Detail = the untouched rows. #}
+{% import 'components/_notification_macros.html.twig' as macros %}
+{% set typeCounts = group.typeCounts %}
+<details class="notif-group" data-notification-group>
+    <summary class="dash-timeline-item cursor-pointer list-none {{ group.hasUnread ? 'dash-timeline-unread' : '' }}">
+        <div class="dash-timeline-dot {{ group.hasWarning ? 'dash-dot-warn' : '' }}">
+            <i data-lucide="layers" class="w-3.5 h-3.5"></i>
+        </div>
+        <div class="flex-1 min-w-0 py-4">
+            {% if group.accessRequest %}
+                <p class="text-xs font-medium text-primary-600 truncate mb-0.5">{{ group.accessRequest.title }}</p>
+            {% endif %}
+            <p class="text-sm text-slate-700 leading-relaxed {{ group.hasUnread ? 'font-medium' : '' }}">
+                {{ group.eventCount }} eventos
+                {% if group.notificationCount != group.eventCount %}
+                    <span class="text-slate-400 font-normal">({{ group.notificationCount }} avisos)</span>
+                {% endif %}
+            </p>
+            {{ macros.status_transition_pair(group.fromStatus, group.toStatus) }}
+            <div class="flex flex-wrap items-center gap-1.5 mt-1.5" data-group-type-counts>
+                {% for type, count in typeCounts %}
+                    <span class="text-xs px-1.5 py-0.5 rounded bg-slate-50 text-slate-500">{{ types[type] ?? type }} · {{ count }}</span>
+                {% endfor %}
+            </div>
+            {% for batch in group.agentBatches %}
+                <p class="text-xs text-slate-500 mt-1" data-agent-batch>
+                    <i data-lucide="download" class="w-3 h-3 inline -mt-0.5"></i>
+                    {{ batch.documentCount }} {{ batch.documentCount == 1 ? 'documento importado' : 'documentos importados' }} por el agente
+                    · {{ batch.analyzedCount }} {{ batch.analyzedCount == 1 ? 'analizado' : 'analizados' }}
+                </p>
+            {% endfor %}
+            <div class="flex items-center gap-2 mt-1.5">
+                <span class="text-xs text-slate-400">
+                    {% if group.firstAt|date('d/m/Y') == group.lastAt|date('d/m/Y') %}
+                        {{ group.firstAt|date('d/m/Y H:i') }}–{{ group.lastAt|date('H:i') }}
+                    {% else %}
+                        {{ group.firstAt|date('d/m/Y H:i') }} – {{ group.lastAt|date('d/m/Y H:i') }}
+                    {% endif %}
+                </span>
+                {% if group.hasUnread %}
+                    <span class="text-xs text-primary-600">{{ group.unreadCount }} sin leer</span>
+                {% endif %}
+                <span class="text-xs text-slate-400 notif-group-toggle">
+                    <i data-lucide="chevron-down" class="w-3.5 h-3.5 inline"></i>
+                    <span class="sr-only">Ver detalle</span>
+                </span>
+            </div>
+        </div>
+        {% if group.hasUnread %}
+            <span class="w-2 h-2 rounded-full bg-primary-500 flex-shrink-0 mt-5"></span>
+        {% endif %}
+    </summary>
+    <div class="notif-group-detail" data-group-detail>
+        {% for notification in group.notifications %}
+            {% include 'notifications/_item.html.twig' with {
+                notification: notification,
+                show_title: false,
+                analyzed: group.isAbsorbed(notification),
+            } %}
+        {% endfor %}
+    </div>
+</details>

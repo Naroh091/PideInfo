@@ -80,6 +80,33 @@ class UserNotificationRepository extends ServiceEntityRepository
         return $qb->getQuery()->getResult();
     }
 
+    /**
+     * Every notification of the user (optionally of one type) for the grouped
+     * /notificaciones inbox, chronological, with the access request fetched in
+     * the same query (the cards print its title; avoids N+1). Grouping and
+     * pagination over groups happen in NotificationInbox/NotificationGrouper,
+     * since a page boundary cannot be expressed in SQL without the window rule.
+     *
+     * @return UserNotification[]
+     */
+    public function findAllForInbox(User $user, ?string $type = null): array
+    {
+        $qb = $this->createQueryBuilder('n')
+            ->leftJoin('n.accessRequest', 'ar')
+            ->addSelect('ar')
+            ->andWhere('n.user = :user')
+            ->setParameter('user', $user)
+            ->orderBy('n.createdAt', 'ASC')
+            ->addOrderBy('n.id', 'ASC');
+
+        if ($type !== null) {
+            $qb->andWhere('n.type = :type')
+               ->setParameter('type', $type);
+        }
+
+        return $qb->getQuery()->getResult();
+    }
+
     public function countByUser(User $user, ?string $type = null): int
     {
         $qb = $this->createQueryBuilder('n')
