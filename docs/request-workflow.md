@@ -27,16 +27,19 @@ silence | NULL`).
 La app **no muestra la posición cruda**: muestra un **estado interno derivado**
 (clasificador único `AccessRequest::getInternalState()`) que colapsa posición +
 resolución + reclamación + vía judicial en uno de **ocho** valores, con esta
-prioridad: **judicial > reclamación abierta > reclamación resuelta (→Finalizada)
-> posición**.
+prioridad: **judicial > reclamación abierta > reclamación resuelta > posición**.
+La reclamación resuelta se clasifica por su resultado: desestimada / inadmitida
+/ archivada → Finalizada; **estimada (total o parcial) → Pendiente de recepción**
+hasta que el usuario marca la información como recibida (posición `finished`),
+y entonces Finalizada.
 
 | Interno | Etiqueta | De dónde sale |
 |---------|----------|---------------|
 | `draft` | Borrador | posición `pending` |
 | `sent` | Enviada | posición `sent` |
 | `processing` | En trámite | posición `processing` |
-| `pending_reception` | Pendiente de recepción | posición `granted` |
-| `finished` | Finalizada | posición `finished`, o reclamación resuelta |
+| `pending_reception` | Pendiente de recepción | posición `granted`, o reclamación estimada (`complaint_granted`) con posición distinta de `finished` |
+| `finished` | Finalizada | posición `finished`, o reclamación desestimada/archivada, o estimada con posición `finished` (información recibida) |
 | `silence` | Silencio administrativo | posición `delayed` |
 | `in_complaint` | En proceso de reclamación | reclamación abierta (`reclaimed`) |
 | `in_court` | En proceso judicial | `courtStatus = in_court` |

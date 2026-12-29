@@ -146,14 +146,41 @@ class AccessRequestManager
         return true;
     }
 
+    /**
+     * Resolve the compliance deadline of an upheld complaint: the date or
+     * period fixed by the resolution itself when known, otherwise the legal
+     * default (ApplicableLaw::complianceAfterComplaintDays business days).
+     * See DeadlineCalculator::calculateComplianceDeadline().
+     */
+    public function resolveComplianceDeadline(
+        AccessRequest $request,
+        \DateTimeImmutable $fromDate,
+        ?\DateTimeImmutable $explicitDate = null,
+        ?int $period = null,
+        ?string $unit = null,
+    ): ComplianceDeadline {
+        return $this->deadlineCalculator->calculateComplianceDeadline(
+            $fromDate,
+            $request->getApplicableLaw(),
+            $explicitDate,
+            $period,
+            $unit,
+        );
+    }
+
+    /**
+     * Store the compliance deadline on the complaint and audit it in
+     * DeadlineHistory. The notes always say where the deadline came from
+     * (extracted from the resolution vs. legal default) — `$extraNotes`
+     * (e.g. the `[mcp/…]` tag) is appended.
+     */
     public function setComplianceDeadline(
         AccessRequest $request,
-        int $complianceDays,
-        \DateTimeImmutable $fromDate,
-        ?Document $triggerDocument = null
+        ComplianceDeadline $complianceDeadline,
+        ?Document $triggerDocument = null,
+        ?string $extraNotes = null,
+        bool $flush = true,
     ): void {
-        $complianceDeadline = $this->deadlineCalculator->addBusinessDays($fromDate, $complianceDays);
-
         $complaint = $request->getComplaint();
         if ($complaint === null) {
             $complaint = new AccessRequestComplaint();
@@ -161,17 +188,78 @@ class AccessRequestManager
             $request->setComplaint($complaint);
             $this->em->persist($complaint);
         }
-        $complaint->setComplianceDeadlineAt($complianceDeadline);
+        $previous = $complaint->getComplianceDeadlineAt();
+        $complaint->setComplianceDeadlineAt($complianceDeadline->deadline);
+
+        $notes = $complianceDeadline->description;
+        if ($extraNotes !== null && trim($extraNotes) !== '') {
+            $notes .= ' ' . trim($extraNotes);
+        }
 
         $deadlineHistory = new DeadlineHistory();
         $deadlineHistory->setAccessRequest($request);
         $deadlineHistory->setDeadlineType(DeadlineHistory::TYPE_COMPLIANCE);
-        $deadlineHistory->setNewDeadline($complianceDeadline);
+        $deadlineHistory->setPreviousDeadline($previous);
+        $deadlineHistory->setNewDeadline($complianceDeadline->deadline);
         $deadlineHistory->setReason(DeadlineHistory::REASON_COMPLAINT_RESOLUTION);
+        $deadlineHistory->setNotes($notes);
         $deadlineHistory->setTriggerDocument($triggerDocument);
         $request->addDeadlineHistory($deadlineHistory);
 
-        $this->em->flush();
+        if ($flush) {
+            $this->em->flush();
+        }
+    }
+
+    /**
+     * An upheld complaint (estimada, total o parcial) means the information is
+     * still to be delivered: the request goes to "Pendiente de recepción"
+     * (STATUS_GRANTED) until the user marks it received (→ finished). Shared
+     * by the document path (DocumentEffectsApplier) and the manual path
+     * (changeStatus TYPE_COMPLAINT, MCP update_complaint_status) so both give
+     * the same result.
+     *
+     * No-regression rule: when the complaint was ALREADY upheld before this
+     * transition (same resolution re-processed, late upload), the position is
+     * left alone — a `finished` there is the user closing the expediente after
+     * receiving the information. On a fresh upholding, any previous position
+     * (including the `finished` written by the original denial) predates the
+     * council's decision and is superseded.
+     *
+     * resolvedAt is NOT cleared: it is the date the administration resolved
+     * (response-time stats, complaint narrative) and `granted` is already a
+     * resolvedAt-bearing position in changeStatus(). The resolutionResult
+     * (what the administration decided) is kept as well.
+     *
+     * Does not flush. Returns whether the position moved.
+     */
+    public function moveToPendingReceptionAfterUpheldComplaint(
+        AccessRequest $request,
+        string $previousComplaintStatus,
+        string $notes,
+        ?\DateTimeImmutable $eventDate = null,
+    ): bool {
+        if ($previousComplaintStatus === AccessRequestComplaint::STATUS_GRANTED) {
+            return false;
+        }
+        $previousStatus = $request->getStatus();
+        if ($previousStatus === AccessRequest::STATUS_GRANTED) {
+            return false;
+        }
+
+        $request->setStatus(AccessRequest::STATUS_GRANTED);
+        if ($request->getResolvedAt() === null) {
+            $request->setResolvedAt($eventDate ?? new \DateTimeImmutable());
+        }
+        if ($request->isDeadlineSuspended()) {
+            $request->setDeadlineSuspendedAt(null);
+            $request->setSuspendedDaysRemaining(null);
+            $request->setThirdPartyStatus(AccessRequest::THIRD_PARTY_RECEIVED);
+        }
+
+        $this->recordStatusEvent($request, StatusHistory::TYPE_STATUS, $previousStatus, AccessRequest::STATUS_GRANTED, $notes, $eventDate);
+
+        return true;
     }
 
     public function applyExtension(
@@ -454,7 +542,8 @@ class AccessRequestManager
         string $statusType,
         string $newStatus,
         ?string $notes = null,
-        ?string $explicitComplaintResult = null
+        ?string $explicitComplaintResult = null,
+        ?\DateTimeImmutable $explicitComplianceDeadline = null,
     ): bool {
         // Validate status type and get current value
         $currentStatus = match ($statusType) {
@@ -517,12 +606,18 @@ class AccessRequestManager
             && $request->getComplaint() !== null
         ) {
             $request->getComplaint()->setComplaintResult($explicitComplaintResult);
+            $this->applyExplicitComplianceDeadline($request, $statusType, $newStatus, $explicitComplianceDeadline, $notes);
             $this->em->flush();
             return true;
         }
 
-        // Don't do anything if status hasn't changed
+        // Don't do anything if status hasn't changed — except an explicit
+        // compliance deadline on an already-upheld complaint (MCP
+        // update_complaint_status re-run with the council's date).
         if ($currentStatus === $newStatus) {
+            if ($this->applyExplicitComplianceDeadline($request, $statusType, $newStatus, $explicitComplianceDeadline, $notes)) {
+                $this->em->flush();
+            }
             return true;
         }
 
@@ -676,11 +771,70 @@ class AccessRequestManager
         // Record in StatusHistory + dispatch notification.
         $this->recordStatusEvent($request, $statusType, $currentStatus, $newStatus, $notes ?? '');
 
+        // Upheld complaint — same effects as the document path
+        // (DocumentEffectsApplier, ComplaintResolution): the request goes to
+        // "Pendiente de recepción" and gets a compliance deadline (the explicit
+        // one if given, otherwise the legal default from today; an existing
+        // deadline is never moved implicitly).
+        if ($statusType === StatusHistory::TYPE_COMPLAINT && $newStatus === AccessRequestComplaint::STATUS_GRANTED) {
+            $this->moveToPendingReceptionAfterUpheldComplaint(
+                $request,
+                $currentStatus,
+                trim('Reclamación estimada: pendiente de recibir la información. ' . ($notes ?? '')),
+            );
+            if (!$this->applyExplicitComplianceDeadline($request, $statusType, $newStatus, $explicitComplianceDeadline, $notes)
+                && $request->getComplaint()?->getComplianceDeadlineAt() === null
+            ) {
+                $this->setComplianceDeadline(
+                    $request,
+                    $this->resolveComplianceDeadline($request, new \DateTimeImmutable('today')),
+                    null,
+                    $notes,
+                    flush: false,
+                );
+            }
+        }
+
         $this->em->flush();
 
         // Pre-warm the success analysis if the request just became "complaintable",
         // so the workspace renders the informe preliminar instantly.
         $this->successAnalysisWarmer->maybeWarm($request);
+
+        return true;
+    }
+
+    /**
+     * Apply a compliance deadline given explicitly on the manual path (only
+     * meaningful for an upheld complaint). Does not flush.
+     */
+    private function applyExplicitComplianceDeadline(
+        AccessRequest $request,
+        string $statusType,
+        string $newStatus,
+        ?\DateTimeImmutable $explicitComplianceDeadline,
+        ?string $notes,
+    ): bool {
+        if (
+            $explicitComplianceDeadline === null
+            || $statusType !== StatusHistory::TYPE_COMPLAINT
+            || $newStatus !== AccessRequestComplaint::STATUS_GRANTED
+            || $request->getComplaint() === null
+        ) {
+            return false;
+        }
+
+        $this->setComplianceDeadline(
+            $request,
+            new ComplianceDeadline(
+                $explicitComplianceDeadline,
+                ComplianceDeadline::SOURCE_MANUAL,
+                sprintf('Plazo de cumplimiento indicado al registrar la estimación: fecha límite %s.', $explicitComplianceDeadline->format('d/m/Y')),
+            ),
+            null,
+            $notes,
+            flush: false,
+        );
 
         return true;
     }

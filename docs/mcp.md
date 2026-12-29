@@ -88,7 +88,7 @@ Si se omite `grant_types`, el cliente se registra con `['authorization_code', 'r
 | `extend_request_deadline`    | mcp:write      | Aplica la prórroga legal y registra `DeadlineHistory` + `StatusHistory` (`[mcp/...]`). |
 | `generate_complaint_draft`   | mcp:write      | Borrador de reclamación con citas (vía `ComplaintGenerator` + `LlmClient`). Carga el texto extraído de todos los documentos del expediente vía `DocumentContentsCollector`; reutiliza el análisis de éxito cacheado en `AccessRequest.metadata['success_analysis']`. |
 | `file_complaint`             | mcp:write      | Presenta reclamación: crea `AccessRequestComplaint` con deadline +3 meses, transiciona la solicitud a `reclaimed` y registra `StatusHistory`/`DeadlineHistory`. |
-| `update_complaint_status`    | mcp:write      | Registra resolución del CTBG (granted/denied/archived); fija `complianceDeadlineAt` opcional. |
+| `update_complaint_status`    | mcp:write      | Registra resolución del CTBG (granted/denied/archived). Estimada → solicitud en "Pendiente de recepción" + plazo de cumplimiento (`complianceDeadlineAt` opcional; si no, defecto legal). |
 | `add_reminder`               | mcp:write      | Recordatorio en una fecha futura (opcionalmente vinculado a una solicitud).      |
 
 ### Crear vs generar una solicitud

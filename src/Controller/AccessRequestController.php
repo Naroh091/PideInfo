@@ -1274,11 +1274,33 @@ class AccessRequestController extends AbstractController
                 ]);
             }
 
-            // Handle status change via manager (records StatusHistory)
+            // Reset to the previous position so changeStatus can do the
+            // transition properly (below, AFTER the complaint change).
             $newStatus = $accessRequest->getStatus();
             if ($newStatus !== $previousStatus) {
-                // Reset to previous so changeStatus can do the transition properly
                 $accessRequest->setStatus($previousStatus);
+            }
+
+            // Handle complaint status change via manager (records StatusHistory).
+            // Runs first: upholding a complaint moves the position to
+            // "Pendiente de recepción", and a position chosen explicitly in
+            // this same submission must win over that automatic move.
+            if ($complaint !== null) {
+                $newComplaintStatus = $complaint->getStatus();
+                if ($newComplaintStatus !== $previousComplaintStatus) {
+                    // Revert so the manager can perform the canonical transition
+                    $complaint->setStatus($previousComplaintStatus);
+                    $manager->changeStatus(
+                        $accessRequest,
+                        StatusHistory::TYPE_COMPLAINT,
+                        $newComplaintStatus,
+                        'Cambio manual desde formulario de edición',
+                    );
+                }
+            }
+
+            // Handle status change via manager (records StatusHistory)
+            if ($newStatus !== $previousStatus && $accessRequest->getStatus() !== $newStatus) {
                 $manager->changeStatus($accessRequest, StatusHistory::TYPE_STATUS, $newStatus, 'Cambio manual desde formulario de edición');
             }
 
@@ -1293,21 +1315,6 @@ class AccessRequestController extends AbstractController
                 $deadlineHistory->setReason(DeadlineHistory::REASON_MANUAL);
                 $deadlineHistory->setNotes('Plazo modificado manualmente desde formulario de edición');
                 $accessRequest->addDeadlineHistory($deadlineHistory);
-            }
-
-            // Handle complaint status change via manager (records StatusHistory)
-            if ($complaint !== null) {
-                $newComplaintStatus = $complaint->getStatus();
-                if ($newComplaintStatus !== $previousComplaintStatus) {
-                    // Revert so the manager can perform the canonical transition
-                    $complaint->setStatus($previousComplaintStatus);
-                    $manager->changeStatus(
-                        $accessRequest,
-                        StatusHistory::TYPE_COMPLAINT,
-                        $newComplaintStatus,
-                        'Cambio manual desde formulario de edición',
-                    );
-                }
             }
 
             $this->entityManager->flush();

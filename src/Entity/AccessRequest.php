@@ -558,7 +558,13 @@ class AccessRequest
      * (position, resolution, complaint, court) into one of eight values.
      *
      * Precedence (approved product rule):
-     *   judicial > open complaint > resolved complaint (→Final) > position
+     *   judicial > open complaint > resolved complaint > position
+     *
+     * A resolved complaint is classified by its OUTCOME:
+     *   - dismissed / inadmitted / archived (complaint_denied, complaint_archived) → Final.
+     *   - upheld, total or partial (complaint_granted) → Pending reception until
+     *     the user marks the information as received (position `finished`),
+     *     then Final. See internalStateFor().
      *
      * Any UI showing one combined state MUST read this — never re-derive the
      * precedence in Twig or in a repository query.
@@ -582,7 +588,23 @@ class AccessRequest
             if ($complaintStatus === AccessRequestComplaint::STATUS_RECLAIMED) {
                 return self::INTERNAL_IN_COMPLAINT;
             }
-            // Resolved complaint (upheld/dismissed/archived) → Final.
+            // Upheld (total or partial): the administration still has to
+            // deliver. Pending reception until the user closes the expediente
+            // after receiving it (position `finished`, or the legacy
+            // `granted_completed`). Since an upheld complaint now moves the
+            // position to `granted` (DocumentEffectsApplier /
+            // AccessRequestManager::moveToPendingReceptionAfterUpheldComplaint),
+            // a `finished` here is a later, deliberate closure — never
+            // regress it. Pure function of the three axes on purpose: legacy
+            // rows whose `finished` predates the upholding are fixed by data
+            // (app:complaints:fix-upheld-position), not by guessing here.
+            if ($complaintStatus === AccessRequestComplaint::STATUS_GRANTED) {
+                return in_array($status, [self::STATUS_FINISHED, self::STATUS_GRANTED_COMPLETED], true)
+                    ? self::INTERNAL_FINISHED
+                    : self::INTERNAL_PENDING_RECEPTION;
+            }
+
+            // Dismissed / inadmitted / archived → Final.
             return self::INTERNAL_FINISHED;
         }
 

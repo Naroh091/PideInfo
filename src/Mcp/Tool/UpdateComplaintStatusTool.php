@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Mcp\Tool;
 
 use App\Entity\AccessRequestComplaint;
-use App\Entity\DeadlineHistory;
 use App\Entity\StatusHistory;
 use App\Entity\User;
 use App\Mcp\Dto\ComplaintSummary;
@@ -25,7 +24,7 @@ use Symfony\Component\Uid\Uuid;
  */
 #[McpTool(
     name: 'update_complaint_status',
-    description: 'Registra la resolución de una reclamación previamente presentada (granted/denied/archived) y deja traza en el historial.',
+    description: 'Registra la resolución de una reclamación previamente presentada (granted/denied/archived) y deja traza en el historial. Si se estima (complaint_granted), la solicitud pasa a "Pendiente de recepción" y se fija el plazo de cumplimiento: complianceDeadlineAt si se indica, o el plazo legal por defecto.',
 )]
 final class UpdateComplaintStatusTool
 {
@@ -100,11 +99,17 @@ final class UpdateComplaintStatusTool
         $taggedNote = \sprintf('[mcp/%s] %s', $this->tokenContext->getClientId(), trim((string) $notes));
 
         $this->em->wrapInTransaction(function () use ($request, $newStatus, $taggedNote, $externalId, $complianceDate): void {
+            // Same effects as the document path: an upheld complaint moves the
+            // request to "Pendiente de recepción" and gets a compliance
+            // deadline — the explicit one when given (audited in
+            // DeadlineHistory with the [mcp/…] tag), else the legal default.
             $ok = $this->accessRequestManager->changeStatus(
                 $request,
                 StatusHistory::TYPE_COMPLAINT,
                 $newStatus,
                 $taggedNote,
+                null,
+                $complianceDate,
             );
             if (!$ok) {
                 throw new InvalidArgumentException(\sprintf('Could not transition complaint to "%s".', $newStatus));
@@ -117,20 +122,6 @@ final class UpdateComplaintStatusTool
 
             if ($externalId !== null) {
                 $complaint->setExternalId($externalId);
-            }
-
-            if ($complianceDate !== null) {
-                $previous = $complaint->getComplianceDeadlineAt();
-                $complaint->setComplianceDeadlineAt($complianceDate);
-
-                $deadlineHistory = new DeadlineHistory();
-                $deadlineHistory->setAccessRequest($request);
-                $deadlineHistory->setDeadlineType(DeadlineHistory::TYPE_COMPLIANCE);
-                $deadlineHistory->setPreviousDeadline($previous);
-                $deadlineHistory->setNewDeadline($complianceDate);
-                $deadlineHistory->setReason(DeadlineHistory::REASON_COMPLAINT_RESOLUTION);
-                $deadlineHistory->setNotes($taggedNote);
-                $request->addDeadlineHistory($deadlineHistory);
             }
 
             $this->em->flush();

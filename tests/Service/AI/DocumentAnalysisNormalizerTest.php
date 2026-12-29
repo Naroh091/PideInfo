@@ -207,4 +207,53 @@ final class DocumentAnalysisNormalizerTest extends TestCase
         $this->assertSame('ayuntamiento', $valid['publicBodyType']);
         $this->assertNull($invalid['publicBodyType']);
     }
+
+    // ── Plazo de cumplimiento (resolucion_reclamacion) ──
+
+    public function testComplianceTermKeptForComplaintResolution(): void
+    {
+        $result = $this->normalize([
+            'documentType' => 'resolucion_reclamacion',
+            'complianceDeadlineDate' => '2026-07-31',
+            'compliancePeriod' => '10',
+            'compliancePeriodUnit' => 'business_days',
+        ]);
+
+        $this->assertSame(DocumentType::ComplaintResolution, $result['documentType']);
+        $this->assertSame('2026-07-31', $result['complianceDeadlineDate']);
+        $this->assertSame(10, $result['compliancePeriod']);
+        $this->assertSame('business_days', $result['compliancePeriodUnit']);
+    }
+
+    public function testComplianceUnitDefaultsToBusinessDaysAndInvalidValuesAreDropped(): void
+    {
+        $noUnit = $this->normalize(['documentType' => 'resolucion_reclamacion', 'compliancePeriod' => 10]);
+        $garbage = $this->normalize([
+            'documentType' => 'resolucion_reclamacion',
+            'complianceDeadlineDate' => '31/07/2026',
+            'compliancePeriod' => 'diez',
+            'compliancePeriodUnit' => 'months',
+        ]);
+        $impossible = $this->normalize(['documentType' => 'resolucion_reclamacion', 'complianceDeadlineDate' => '2026-02-30']);
+
+        $this->assertSame('business_days', $noUnit['compliancePeriodUnit']);
+        $this->assertNull($garbage['complianceDeadlineDate']);
+        $this->assertNull($garbage['compliancePeriod']);
+        $this->assertNull($garbage['compliancePeriodUnit']);
+        $this->assertNull($impossible['complianceDeadlineDate']);
+    }
+
+    public function testComplianceTermIgnoredForOtherDocumentTypes(): void
+    {
+        $result = $this->normalize([
+            'documentType' => 'resolucion',
+            'complianceDeadlineDate' => '2026-07-31',
+            'compliancePeriod' => 10,
+            'compliancePeriodUnit' => 'days',
+        ]);
+
+        $this->assertNull($result['complianceDeadlineDate']);
+        $this->assertNull($result['compliancePeriod']);
+        $this->assertNull($result['compliancePeriodUnit']);
+    }
 }

@@ -246,13 +246,22 @@ La IA analiza el documento de resolución para determinar el resultado:
 - `complaint_denied` — El consejo mantiene la denegación
 - `complaint_archived` — La reclamación se cierra por motivos procedimentales
 
-Cuando se estima la reclamación:
-- Se fija `resolvedAt` en la solicitud de acceso (tanto por el desplegable manual — `changeStatus()` — como al subirse el PDF de la resolución — `DocumentEffectsApplier`)
-- Se fija el plazo de cumplimiento (`complianceDeadlineAt`): el pipeline de documentos llama a `AccessRequestManager::setComplianceDeadline()` con los `ApplicableLaw::complianceAfterComplaintDays` (10 días hábiles por defecto) contados desde la fecha del documento, y registra `DeadlineHistory` (`TYPE_COMPLIANCE`, `REASON_COMPLAINT_RESOLUTION`). Un plazo ya existente no se recalcula. La tool MCP `update_complaint_status` permite fijarlo con fecha explícita.
+Cuando se estima la reclamación (total o parcialmente):
+- **La solicitud pasa a "Pendiente de recepción"** (posición `granted`): falta que la administración entregue. Lo hacen igual la vía por documento (`DocumentEffectsApplier`) y la manual (`changeStatus(TYPE_COMPLAINT, complaint_granted)`: desplegable, formulario de edición, tool MCP `update_complaint_status`), ambas a través de `AccessRequestManager::moveToPendingReceptionAfterUpheldComplaint()`, que registra la fila `StatusHistory` de posición. Si la reclamación YA estaba estimada (resolución re-procesada) la posición no se toca: un `finished` ahí es el usuario cerrando tras recibir. `resolutionResult` (lo que decidió la administración) se conserva.
+- `resolvedAt` se fija solo si faltaba (p. ej. silencio) y **no se borra**: es la fecha en que resolvió la administración (estadística de tiempos de respuesta, narrativa de `ComplaintGenerator`), y `granted` ya es una posición con `resolvedAt` en `changeStatus()`.
+- Se fija el plazo de cumplimiento (`complianceDeadlineAt`) con `DeadlineCalculator::calculateComplianceDeadline()`, por este orden:
+  1. **Fecha concreta** que fije la resolución (`complianceDeadlineDate` del análisis) — se guarda aunque ya haya vencido (la alerta de vencido salta).
+  2. **Plazo** que fije la resolución (`compliancePeriod` + `compliancePeriodUnit` ∈ `business_days`/`days`/`months`), contado desde la fecha del documento. Sin unidad, días hábiles (Ley 39/2015 art. 30.2, mismo criterio que `hearing_days_type`).
+  3. **Defecto legal**: `ApplicableLaw::complianceAfterComplaintDays` días hábiles (10 por defecto) desde la fecha del documento (vía manual: desde hoy).
+  
+  `DeadlineHistory` (`TYPE_COMPLIANCE`, `REASON_COMPLAINT_RESOLUTION`) deja en `notes` si el plazo fue **extraído de la resolución** o aplicado **por defecto**. Un plazo ya existente no se recalcula. La tool MCP `update_complaint_status` (`complianceDeadlineAt`) fija una fecha explícita que manda sobre el defecto.
+- Alerta: `AccessRequestRepository::findWithApproachingComplianceDeadlines()` → `UpcomingDeadlineCollector` (`isCompliance`) → `DeadlineAlerts` y resumen de actividad. Salta desde 7 días antes (umbral de `DeadlineAlerts` y del resumen de actividad) y sigue como vencida; **deja de saltar cuando la solicitud pasa a `finished`** (información recibida). No hay notificación push/email por vencimiento de plazos (solo panel).
 
-Cuando se desestima la reclamación:
-- Se fija `resolvedAt`
+Cuando se desestima, inadmite o archiva la reclamación:
+- Se fija `resolvedAt` si faltaba; la posición no cambia y el expediente queda **Finalizado**.
 - El ciudadano puede acudir a la vía judicial (`courtStatus` → `in_court`)
+
+**Expedientes anteriores al cambio.** Las reclamaciones estimadas antes de este comportamiento conservan la posición `finished` de la denegación original y se siguen viendo como "Finalizada". `app:complaints:fix-upheld-position` (dry-run por defecto; `--apply`, `--request=<uuid>`) las detecta por `StatusHistory` (ningún `→ finished` posterior a la estimación) y las pasa a `granted` sin notificar al usuario. Los documentos ya analizados no se re-analizan: el plazo extraído solo aplica a resoluciones nuevas (o re-analizadas a mano).
 
 ### Comunicaciones Consejo–Administración
 
@@ -280,7 +289,7 @@ En los documentos judiciales el `referenceNumber` es el número de procedimiento
 |----------|----------|---------|
 | Plazo de presentación | 30 días (configurable por ley) | Desde la fecha de denegación/silencio. **Informativo**: la app no lo calcula ni lo hace precluir — con silencio el plazo es abierto, y con resolución expresa los banners recuerdan "dentro del plazo de un mes desde la notificación" |
 | Plazo de resolución | 3 meses | Desde el acuse/inicio de tramitación del consejo. Lo fijan todas las vías de presentación: `changeStatus` (desplegable/MCP), los documentos `Complaint`/`ComplaintReceipt`/`ComplaintProcessingStart`, y el callback del agente `POST /api/agent/complaints/filed` (`filedAt + 3 meses`, sin pisar un plazo ya fijado) |
-| Plazo de cumplimiento | 10 días hábiles (configurable por ley) | Desde la fecha de resolución si se estima |
+| Plazo de cumplimiento | El que fije la resolución (fecha o plazo); si no consta, 10 días hábiles (configurable por ley) | Desde la fecha de resolución si se estima |
 | Plazo de alegaciones (audiencia) | Variable: `hearing_days` extraídos del documento | Desde el día siguiente a la notificación del trámite de audiencia |
 
 Los plazos se registran en `DeadlineHistory` con los tipos `TYPE_COMPLAINT`, `TYPE_COMPLIANCE` y `TYPE_HEARING`. En las alertas del panel, `deadlineAt` se etiqueta como «plazo de **resolución** de la reclamación» — es el reloj del consejo, no un plazo del ciudadano para reclamar.
@@ -372,6 +381,6 @@ Clientes MCP pueden cubrir el ciclo completo de la reclamación con tres tools (
 
 - **`file_complaint(requestId, externalId?, filedAt?, notes?)`** — paso 1 ("Filing the complaint"). Reusa `AccessRequestManager::changeStatus(..., TYPE_COMPLAINT, STATUS_RECLAIMED, ...)`, crea el `AccessRequestComplaint` con deadline +3 meses y registra `StatusHistory` + `DeadlineHistory` con `notes` prefijado `[mcp/{client_id}]`.
 - **`list_complaints(status?, page?, limit?)`** — listado del usuario (filtrable por estado), útil para que el agente repase plazos pendientes.
-- **`update_complaint_status(requestId, newStatus, externalId?, complianceDeadlineAt?, notes?)`** — paso 8 ("Resolution"). Permite registrar `complaint_granted`/`complaint_denied`/`complaint_archived` y, cuando aplica, fijar `complianceDeadlineAt` añadiendo entrada `DeadlineHistory` (`TYPE_COMPLIANCE`, `REASON_COMPLAINT_RESOLUTION`).
+- **`update_complaint_status(requestId, newStatus, externalId?, complianceDeadlineAt?, notes?)`** — paso 8 ("Resolution"). Permite registrar `complaint_granted`/`complaint_denied`/`complaint_archived` con los mismos efectos que la resolución subida como documento (estimada → "Pendiente de recepción" + plazo de cumplimiento). `complianceDeadlineAt`, si se da, manda sobre el defecto legal; queda en `DeadlineHistory` (`TYPE_COMPLIANCE`, `REASON_COMPLAINT_RESOLUTION`) con la etiqueta `[mcp/…]`.
 
 `generate_complaint_draft` (ya existente) cubre el borrador del texto antes de presentar; `get_complaint_draft` da el estado actual de la reclamación. Los pasos intermedios (acuse, alegaciones, audiencia, prórroga) no tienen tool dedicado y se reflejan vía `update_request_status` o cambios en el portal cuando se notifican.
