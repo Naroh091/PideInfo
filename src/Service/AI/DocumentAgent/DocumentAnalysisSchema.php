@@ -9,8 +9,9 @@ namespace App\Service\AI\DocumentAgent;
  * Superconjunto de los campos del prompt one-shot analyze-single, más los
  * campos nuevos del enfoque agéntico: origin, phase, compuestos
  * (isComposite/subdocuments), justificantes REG, matching agéntico
- * (matchedRequestId), fallo judicial (courtOutcome) y nivel del organismo
- * (publicBodyType). La validación semántica fina (whitelists, cross-checks)
+ * (matchedRequestId), fallo judicial (courtOutcome), nivel del organismo
+ * (publicBodyType) y plazo de cumplimiento de una resolución estimatoria de
+ * reclamación (complianceDeadlineDate / compliancePeriod / compliancePeriodUnit). La validación semántica fina (whitelists, cross-checks)
  * vive en DocumentAnalysisNormalizer.
  */
 final class DocumentAnalysisSchema
@@ -89,6 +90,19 @@ final class DocumentAnalysisSchema
             'matchedRequestId' => [
                 'type' => ['string', 'null'],
                 'description' => 'UUID de la solicitud del usuario a la que pertenece este documento, SOLO si search_user_requests dio una coincidencia clara',
+            ],
+            'complianceDeadlineDate' => [
+                'type' => ['string', 'null'],
+                'description' => 'Solo resolucion_reclamacion estimatoria: fecha límite concreta (YYYY-MM-DD) que la resolución da a la administración para cumplir/entregar la información, si la fija expresamente',
+            ],
+            'compliancePeriod' => [
+                'type' => ['integer', 'null'],
+                'description' => 'Solo resolucion_reclamacion estimatoria: número de días o meses que la resolución da a la administración para cumplir (p. ej. 10 en "en el plazo máximo de 10 días hábiles")',
+            ],
+            'compliancePeriodUnit' => [
+                'type' => ['string', 'null'],
+                'enum' => ['business_days', 'days', 'months', null],
+                'description' => 'Unidad de compliancePeriod: business_days (hábiles, o si no lo dice), days (naturales, solo si lo dice expresamente), months',
             ],
             'courtOutcome' => [
                 'type' => ['string', 'null'],

@@ -20,12 +20,16 @@ use App\Enum\DocumentType;
  *    expediente ya tiene una solicitud)
  *  - inventario de subdocumentos de expedientes compuestos
  *  - courtOutcome (solo sentencias) y matchedRequestId/publicBodyType saneados
+ *  - plazo de cumplimiento de la resolución de reclamación
+ *    (complianceDeadlineDate / compliancePeriod / compliancePeriodUnit)
  */
 final class DocumentAnalysisNormalizer
 {
     private const ORIGINS = ['ciudadano', 'administracion', 'organismo_transparencia', 'organismo_judicial', 'otro'];
     private const PHASES = ['solicitud', 'reclamacion', 'judicial'];
     private const COURT_OUTCOMES = ['estimatorio', 'desestimatorio', 'parcial', 'inadmision'];
+    /** Same unit vocabulary as ApplicableLaw::UNIT_* (DeadlineCalculator::addDuration). */
+    private const COMPLIANCE_UNITS = ['business_days', 'days', 'months'];
     private const PUBLIC_BODY_TYPES = ['ayuntamiento', 'diputacion', 'consejeria_autonomica', 'ministerio', 'organismo_autonomo', 'universidad', 'otro'];
 
     /**
@@ -113,6 +117,48 @@ final class DocumentAnalysisNormalizer
         $data['publicBodyType'] = in_array($data['publicBodyType'] ?? null, self::PUBLIC_BODY_TYPES, true)
             ? $data['publicBodyType']
             : null;
+
+        $data = $this->normalizeComplianceTerm($data);
+
+        return $data;
+    }
+
+    /**
+     * Plazo de cumplimiento que fija una resolución ESTIMATORIA de
+     * reclamación (solo resolucion_reclamacion): fecha concreta
+     * (complianceDeadlineDate, YYYY-MM-DD) o plazo (compliancePeriod +
+     * compliancePeriodUnit ∈ business_days|days|months). Valores inválidos o
+     * de otros tipos de documento → null; sin unidad, los días se entienden
+     * hábiles (Ley 39/2015 art. 30.2), igual que hearing_days_type.
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private function normalizeComplianceTerm(array $data): array
+    {
+        if ($data['documentType'] !== DocumentType::ComplaintResolution) {
+            $data['complianceDeadlineDate'] = null;
+            $data['compliancePeriod'] = null;
+            $data['compliancePeriodUnit'] = null;
+
+            return $data;
+        }
+
+        $date = $data['complianceDeadlineDate'] ?? null;
+        $data['complianceDeadlineDate'] = is_string($date)
+            && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)
+            && \DateTimeImmutable::createFromFormat('!Y-m-d', $date) !== false
+            && \DateTimeImmutable::createFromFormat('!Y-m-d', $date)->format('Y-m-d') === $date
+            ? $date
+            : null;
+
+        $period = $data['compliancePeriod'] ?? null;
+        $data['compliancePeriod'] = is_numeric($period) && (int) $period > 0 ? (int) $period : null;
+
+        $unit = $data['compliancePeriodUnit'] ?? null;
+        $data['compliancePeriodUnit'] = $data['compliancePeriod'] === null
+            ? null
+            : (in_array($unit, self::COMPLIANCE_UNITS, true) ? $unit : 'business_days');
 
         return $data;
     }

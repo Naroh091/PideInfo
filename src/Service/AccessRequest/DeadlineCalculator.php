@@ -31,6 +31,73 @@ class DeadlineCalculator
     }
 
     /**
+     * Plazo de cumplimiento de una reclamación estimada. Precedencia:
+     *
+     *  1. Fecha concreta fijada en la resolución ($explicitDate) — se guarda
+     *     tal cual, aunque ya haya vencido (la alerta de vencido debe saltar).
+     *  2. Plazo fijado en la resolución ($period + $unit), contado desde
+     *     $fromDate (fecha del documento, mismo criterio que el defecto). Sin
+     *     unidad válida, los días se entienden hábiles (Ley 39/2015 art. 30.2,
+     *     mismo criterio que hearing_days_type).
+     *  3. Defecto legal: ApplicableLaw::complianceAfterComplaintDays días
+     *     hábiles (10 por defecto) — nunca se deja un expediente sin alerta.
+     */
+    public function calculateComplianceDeadline(
+        \DateTimeImmutable $fromDate,
+        ApplicableLaw $law,
+        ?\DateTimeImmutable $explicitDate = null,
+        ?int $period = null,
+        ?string $unit = null,
+    ): ComplianceDeadline {
+        if ($explicitDate !== null) {
+            return new ComplianceDeadline(
+                $explicitDate,
+                ComplianceDeadline::SOURCE_RESOLUTION_DATE,
+                sprintf('Plazo de cumplimiento extraído de la resolución: fecha límite %s.', $explicitDate->format('d/m/Y')),
+            );
+        }
+
+        if ($period !== null && $period > 0) {
+            $unit = in_array($unit, [ApplicableLaw::UNIT_BUSINESS_DAYS, ApplicableLaw::UNIT_DAYS, ApplicableLaw::UNIT_MONTHS], true)
+                ? $unit
+                : ApplicableLaw::UNIT_BUSINESS_DAYS;
+            $deadline = $this->addDuration($fromDate, $period, $unit);
+
+            return new ComplianceDeadline(
+                $deadline,
+                ComplianceDeadline::SOURCE_RESOLUTION_PERIOD,
+                sprintf(
+                    'Plazo de cumplimiento extraído de la resolución: %d %s desde %s.',
+                    $period,
+                    self::unitLabel($unit, $period),
+                    $fromDate->format('d/m/Y'),
+                ),
+            );
+        }
+
+        $days = $law->getComplianceAfterComplaintDays();
+
+        return new ComplianceDeadline(
+            $this->addBusinessDays($fromDate, $days),
+            ComplianceDeadline::SOURCE_LEGAL_DEFAULT,
+            sprintf(
+                'Plazo de cumplimiento por defecto (%d días hábiles desde %s): la resolución no fija un plazo propio.',
+                $days,
+                $fromDate->format('d/m/Y'),
+            ),
+        );
+    }
+
+    private static function unitLabel(string $unit, int $value): string
+    {
+        return match ($unit) {
+            ApplicableLaw::UNIT_MONTHS => $value === 1 ? 'mes' : 'meses',
+            ApplicableLaw::UNIT_DAYS => $value === 1 ? 'día natural' : 'días naturales',
+            default => $value === 1 ? 'día hábil' : 'días hábiles',
+        };
+    }
+
+    /**
      * Deadline of a hearing process (trámite de audiencia). The legal count
      * starts the day AFTER the notification (Ley 39/2015 art. 30.3): business
      * days skip weekends + national holidays; calendar days are plain natural

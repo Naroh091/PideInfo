@@ -329,24 +329,46 @@ final class DocumentEffectsApplier
                     if ($complaintResult !== null) {
                         $complaint->setComplaintResult($complaintResult);
                     }
-                    // Terminal for the expediente — parity with the manual path
-                    // (changeStatus marks complaint outcomes as terminal statuses).
+                    // resolvedAt (fecha en que resolvió la Administración) se
+                    // fija si faltaba (p. ej. silencio) y nunca se mueve —
+                    // paridad con changeStatus().
                     if ($accessRequest->getResolvedAt() === null) {
                         $accessRequest->setResolvedAt($eventDate ?? new \DateTimeImmutable());
                     }
                     $this->recordStatusChange($accessRequest, 'complaint', $status, $analysis['summary'] ?? 'Resolución de reclamación', $eventDate, $previousComplaintStatus);
 
-                    // An upheld complaint gives the administration a compliance
-                    // window (complianceAfterComplaintDays hábiles, default 10).
-                    // Called last: setComplianceDeadline() flushes internally,
-                    // so every mutation above must already be in place.
-                    if ($status === AccessRequestComplaint::STATUS_GRANTED && $complaint->getComplianceDeadlineAt() === null) {
-                        $this->accessRequestManager->setComplianceDeadline(
+                    if ($status === AccessRequestComplaint::STATUS_GRANTED) {
+                        // Estimada (total o parcial): falta la entrega → la
+                        // solicitud pasa a "Pendiente de recepción" (misma
+                        // regla que la vía manual, ver
+                        // AccessRequestManager::moveToPendingReceptionAfterUpheldComplaint).
+                        // Desestimada/inadmitida/archivada no tocan la
+                        // posición: el expediente queda Finalizado.
+                        $this->accessRequestManager->moveToPendingReceptionAfterUpheldComplaint(
                             $accessRequest,
-                            $accessRequest->getApplicableLaw()->getComplianceAfterComplaintDays(),
-                            $eventDate ?? new \DateTimeImmutable(),
-                            $document,
+                            $previousComplaintStatus,
+                            'Reclamación estimada: pendiente de recibir la información.',
+                            $eventDate,
                         );
+
+                        // Plazo de cumplimiento: el que fije la propia
+                        // resolución (fecha o N días/meses) y, si no consta,
+                        // el defecto legal (complianceAfterComplaintDays
+                        // hábiles). Nunca se mueve uno ya existente.
+                        // Llamado al final: setComplianceDeadline() flushea.
+                        if ($complaint->getComplianceDeadlineAt() === null) {
+                            $this->accessRequestManager->setComplianceDeadline(
+                                $accessRequest,
+                                $this->accessRequestManager->resolveComplianceDeadline(
+                                    $accessRequest,
+                                    $eventDate ?? new \DateTimeImmutable(),
+                                    self::parseDate($analysis['complianceDeadlineDate'] ?? null),
+                                    $analysis['compliancePeriod'] ?? null,
+                                    $analysis['compliancePeriodUnit'] ?? null,
+                                ),
+                                $document,
+                            );
+                        }
                     }
                 }
                 break;
@@ -462,6 +484,18 @@ final class DocumentEffectsApplier
                     $analysis['summary'] ?? 'Documento judicial recibido', $eventDate
                 );
                 break;
+        }
+    }
+
+    private static function parseDate(mixed $value): ?\DateTimeImmutable
+    {
+        if (!is_string($value) || $value === '') {
+            return null;
+        }
+        try {
+            return new \DateTimeImmutable($value);
+        } catch (\Exception) {
+            return null;
         }
     }
 

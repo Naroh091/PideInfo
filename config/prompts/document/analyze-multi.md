@@ -38,7 +38,10 @@ Cada documento tiene su PROPIO tipo, fecha y resumen. NO clasifiques todos los d
             "processingStartDate": null,
             "alegationPoints": null,
             "hearing_days": null,
-            "hearing_days_type": null
+            "hearing_days_type": null,
+            "complianceDeadlineDate": null,
+            "compliancePeriod": null,
+            "compliancePeriodUnit": null
         }
     ]
 }
@@ -113,7 +116,7 @@ REGLAS PARA autonomousCommunityCode:
 
 REGLAS PARA documentType (valores posibles: solicitud, acuse_recibo, inicio_tramitacion, resolucion, prorroga, traslado, afectacion_terceros, reclamacion, acuse_recibo_reclamacion, inicio_tramitacion_reclamacion, resolucion_reclamacion, alegaciones, respuesta_alegaciones, audiencia, otro):
 
-Usa "resolucion_reclamacion" si el documento es una resolución emitida por un organismo de transparencia (CTBG, GAIP, Comisionado de Transparencia, Consejo de Transparencia autonómico, etc.) que resuelve una reclamación interpuesta por el ciudadano. No confundir con "resolucion" que es la respuesta directa de la Administración a la solicitud.
+Usa "resolucion_reclamacion" si el documento es una resolución emitida por un organismo de transparencia (CTBG, GAIP, Comisionado de Transparencia, Consejo de Transparencia autonómico, etc.) que resuelve una reclamación interpuesta por el ciudadano. No confundir con "resolucion" que es la respuesta directa de la Administración a la solicitud. Si la resolución ESTIMA (total o parcialmente) y fija a la administración un plazo para cumplir ("en el plazo máximo de 10 días hábiles", "en el plazo de un mes desde la notificación") o una fecha concreta, rellena "complianceDeadlineDate" (YYYY-MM-DD) o "compliancePeriod" (número) + "compliancePeriodUnit" ('business_days' si son hábiles o no lo especifica, 'days' si dice expresamente naturales, 'months' si son meses). Si no fija plazo, déjalos en null: no lo deduzcas de la ley.
 
 Usa "alegaciones" SOLO si el documento es un escrito de alegaciones de la ADMINISTRACIÓN (el órgano público) durante un proceso de reclamación ante un organismo de transparencia. Es la defensa/respuesta de la Administración ante la reclamación del ciudadano. El remitente debe ser la Administración, no el ciudadano.
 

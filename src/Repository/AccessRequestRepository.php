@@ -265,6 +265,11 @@ class AccessRequestRepository extends ServiceEntityRepository
     }
 
     /**
+     * Upheld complaints whose compliance deadline is due within $daysAhead
+     * days or already passed (overdue ones keep alerting). Stops alerting once
+     * the user marks the information as received (position `finished`) —
+     * same rule as AccessRequest::internalStateFor() for an upheld complaint.
+     *
      * @return AccessRequest[]
      */
     public function findWithApproachingComplianceDeadlines(User $user, int $daysAhead = 5): array
@@ -277,8 +282,13 @@ class AccessRequestRepository extends ServiceEntityRepository
             ->andWhere('c.complianceDeadlineAt IS NOT NULL')
             ->andWhere('c.complianceDeadlineAt <= :deadline')
             ->andWhere('c.status = :complaintStatus')
+            ->andWhere('ar.status NOT IN (:receivedStatuses)')
             ->setParameter('deadline', $deadline)
             ->setParameter('complaintStatus', AccessRequestComplaint::STATUS_GRANTED)
+            ->setParameter('receivedStatuses', [
+                AccessRequest::STATUS_FINISHED,
+                AccessRequest::STATUS_GRANTED_COMPLETED,
+            ])
             ->orderBy('c.complianceDeadlineAt', 'ASC');
 
         return $qb->getQuery()->getResult();

@@ -299,4 +299,85 @@ final class AccessRequestManagerChangeStatusTest extends KernelTestCase
         self::assertSame(AccessRequestComplaint::STATUS_GRANTED, $request->getComplaint()->getStatus());
         self::assertSame(AccessRequestComplaint::RESULT_PARTIALLY_UPHELD, $request->getComplaint()->getComplaintResult());
     }
+
+    // ── Paridad con la vía por documento (DocumentEffectsApplier) ──
+
+    /**
+     * Estimar a mano la reclamación de una solicitud denegada la deja en
+     * "Pendiente de recepción" con el plazo legal por defecto (desde hoy),
+     * igual que la resolución subida como documento.
+     */
+    public function testManualUpheldComplaintMovesToPendingReceptionWithDefaultCompliance(): void
+    {
+        $manager = $this->manager();
+        $request = $this->request(AccessRequest::STATUS_FINISHED);
+        $manager->changeStatus($request, StatusHistory::TYPE_RESOLUTION, AccessRequest::RESULT_DENIED);
+        $manager->changeStatus($request, StatusHistory::TYPE_COMPLAINT, AccessRequestComplaint::STATUS_RECLAIMED);
+
+        self::assertTrue($manager->changeStatus($request, StatusHistory::TYPE_COMPLAINT, AccessRequestComplaint::STATUS_GRANTED));
+
+        self::assertSame(AccessRequest::STATUS_GRANTED, $request->getStatus());
+        self::assertSame(AccessRequest::INTERNAL_PENDING_RECEPTION, $request->getInternalState());
+        self::assertSame(AccessRequest::RESULT_DENIED, $request->getResolutionResult());
+        $expected = (new \App\Service\AccessRequest\DeadlineCalculator())->addBusinessDays(new \DateTimeImmutable('today'), 10);
+        self::assertSame($expected->format('Y-m-d'), $request->getComplaint()->getComplianceDeadlineAt()?->format('Y-m-d'));
+    }
+
+    /**
+     * El plazo explícito (MCP update_complaint_status complianceDeadlineAt)
+     * manda sobre el defecto y queda auditado con sus notas.
+     */
+    public function testManualUpheldComplaintRespectsExplicitComplianceDeadline(): void
+    {
+        $manager = $this->manager();
+        $request = $this->request(AccessRequest::STATUS_FINISHED);
+        $manager->changeStatus($request, StatusHistory::TYPE_COMPLAINT, AccessRequestComplaint::STATUS_RECLAIMED);
+
+        $manager->changeStatus(
+            $request,
+            StatusHistory::TYPE_COMPLAINT,
+            AccessRequestComplaint::STATUS_GRANTED,
+            '[mcp/test] estimada',
+            null,
+            new \DateTimeImmutable('2027-01-29'),
+        );
+
+        self::assertSame(AccessRequest::STATUS_GRANTED, $request->getStatus());
+        self::assertSame('2027-01-29', $request->getComplaint()->getComplianceDeadlineAt()?->format('Y-m-d'));
+        $notes = [];
+        foreach ($request->getDeadlineHistory() as $row) {
+            if ($row->getDeadlineType() === \App\Entity\DeadlineHistory::TYPE_COMPLIANCE) {
+                $notes[] = (string) $row->getNotes();
+            }
+        }
+        self::assertCount(1, $notes);
+        self::assertStringContainsString('[mcp/test]', $notes[0]);
+    }
+
+    /** Desestimar / archivar a mano no toca la posición: queda Finalizada. */
+    public function testManualDismissedComplaintKeepsRequestFinished(): void
+    {
+        $manager = $this->manager();
+        $request = $this->request(AccessRequest::STATUS_FINISHED);
+        $manager->changeStatus($request, StatusHistory::TYPE_COMPLAINT, AccessRequestComplaint::STATUS_RECLAIMED);
+
+        $manager->changeStatus($request, StatusHistory::TYPE_COMPLAINT, AccessRequestComplaint::STATUS_DENIED);
+
+        self::assertSame(AccessRequest::STATUS_FINISHED, $request->getStatus());
+        self::assertSame(AccessRequest::INTERNAL_FINISHED, $request->getInternalState());
+        self::assertNull($request->getComplaint()->getComplianceDeadlineAt());
+    }
+
+    /** Marcar recibida (→ finished) tras la estimación cierra el expediente. */
+    public function testFinishingAfterUpheldComplaintIsFinal(): void
+    {
+        $manager = $this->manager();
+        $request = $this->request(AccessRequest::STATUS_FINISHED);
+        $manager->changeStatus($request, StatusHistory::TYPE_COMPLAINT, AccessRequestComplaint::STATUS_RECLAIMED);
+        $manager->changeStatus($request, StatusHistory::TYPE_COMPLAINT, AccessRequestComplaint::STATUS_GRANTED);
+
+        $manager->changeStatus($request, StatusHistory::TYPE_STATUS, AccessRequest::STATUS_FINISHED);
+
+        self::assertSame(AccessRequest::INTERNAL_FINISHED, $request->getInternalState());
+    }
 }

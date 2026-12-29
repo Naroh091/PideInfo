@@ -139,6 +139,9 @@ El prompt instruye al modelo a devolver un objeto JSON con:
 | `keyPoints` | array | Puntos clave del documento (para respuestas, reclamaciones, resoluciones de reclamación y respuestas a alegaciones) |
 | `hearing_days` | integer | Días para alegar cuando el documento abre un trámite de audiencia (`documentType = audiencia`) |
 | `hearing_days_type` | string | Tipo de días del trámite de audiencia: `business` (hábiles) o `calendar` (naturales); por defecto `business` |
+| `complianceDeadlineDate` | string | Solo `resolucion_reclamacion` estimatoria: fecha límite concreta (YYYY-MM-DD) que la resolución da a la administración para cumplir |
+| `compliancePeriod` | integer | Solo `resolucion_reclamacion` estimatoria: nº de días/meses que la resolución da para cumplir |
+| `compliancePeriodUnit` | string | Unidad de `compliancePeriod`: `business_days` (por defecto), `days` (naturales, solo si lo dice expresamente) o `months` |
 | `origin` | string | Quién emite el documento: `ciudadano`, `administracion`, `organismo_transparencia`, `organismo_judicial`, `otro` |
 | `phase` | string | Fase del procedimiento: `solicitud`, `reclamacion`, `judicial` (coherente con el tipo; el tipo gana) |
 | `isRegistrationReceipt` | boolean | Si el PDF contiene un justificante de registro (REG/REGAGE) |
@@ -258,7 +261,7 @@ Una vez que un documento se enlaza a una solicitud, el handler actualiza la soli
 | Complaint | Crea `AccessRequestComplaint`, establece plazo de 3 meses |
 | ComplaintReceipt | Asegura que existe la reclamación, recalcula el plazo desde la fecha del acuse |
 | ComplaintProcessingStart | Asegura que existe la reclamación, recalcula el plazo desde la fecha de tramitación |
-| ComplaintResolution | Establece el estado de la reclamación a granted/denied según el análisis de IA |
+| ComplaintResolution | Establece el estado de la reclamación a granted/denied/archived según el análisis de IA. Si se estima: la solicitud pasa a `granted` (Pendiente de recepción) y se fija `complianceDeadlineAt` con el plazo extraído de la resolución (`complianceDeadlineDate` o `compliancePeriod` + `compliancePeriodUnit`) o, si no consta, el defecto legal (ver docs/complaint-workflow.md) |
 | Alegaciones | Asegura que existe la reclamación, extrae los puntos de alegación |
 | Subsanacion | Asegura que existe la reclamación, registra entrada en el timeline |
 | SubsanacionResponse | Asegura que existe la reclamación, registra entrada en el timeline |
