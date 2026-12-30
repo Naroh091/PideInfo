@@ -300,7 +300,10 @@ final class AgenticDocumentAnalyzer
             : '';
 
         $orphanContext = $linkedRequest === null
-            ? "Este documento NO está vinculado todavía a ninguna solicitud registrada. Usa la herramienta search_user_requests para ver las solicitudes del usuario y localizar a cuál pertenece (por número de expediente, organismo, fecha o materia). Si identificas la solicitud con claridad, devuelve su id en matchedRequestId.\n"
+            // Antes de concluir, la búsqueda debe hacerse CON la referencia que
+            // trae el documento (la primera llamada forzada suele ir sin
+            // argumentos y el listado no basta para una "coincidencia clara").
+            ? "Este documento NO está vinculado todavía a ninguna solicitud registrada. Usa la herramienta search_user_requests para localizar a cuál pertenece. Si el documento trae un número de expediente, de registro o de RECLAMACIÓN (p. ej. \"CTG 252/2026\", \"888/2026 CTPD\", REGAGE…), llama primero a search_user_requests con reference=ese número antes de concluir; después, si hace falta, con query=organismo y materia. Devuelve el id en matchedRequestId SOLO si la coincidencia es clara (referencia coincidente, o mismo organismo + misma materia + fechas coherentes); si varias encajan o dudas, déjalo en null.\n"
             : '';
 
         $batchContext = '';

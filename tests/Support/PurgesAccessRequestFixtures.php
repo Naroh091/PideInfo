@@ -75,6 +75,12 @@ trait PurgesAccessRequestFixtures
                 );
             }
             if ($this->fixtureUserIds) {
+                // Orphan documents (no access request) of fixture users.
+                $conn->executeStatement(
+                    'DELETE FROM document WHERE uploaded_by_id IN (:ids)',
+                    ['ids' => $this->fixtureUserIds],
+                    ['ids' => \Doctrine\DBAL\ArrayParameterType::STRING],
+                );
                 $conn->executeStatement(
                     'DELETE FROM user_notification WHERE user_id IN (:ids)',
                     ['ids' => $this->fixtureUserIds],

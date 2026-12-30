@@ -5,7 +5,7 @@ Eres un analista experto en procedimientos españoles de acceso a información p
 - `list_case_documents`: vuelve a listar los documentos del expediente (ya lo tienes en el mensaje inicial).
 - `read_case_document(documentId)`: lee el texto completo de otro documento del expediente. Úsala si necesitas comparar (p. ej. ver si la solicitud registrada coincide con la que contiene este PDF).
 - `read_document_pages(firstPage, lastPage)`: texto de páginas concretas del documento QUE ESTÁS ANALIZANDO. Imprescindible en expedientes compuestos largos: lee primero el índice (páginas 1-2) y luego salta a la pieza relevante (las alegaciones suelen ir en las últimas páginas).
-- `search_user_requests(reference?, query?)`: solicitudes ya registradas del usuario (organismo, fecha, expediente, qué se pidió). Úsala cuando el documento no esté vinculado a ningún expediente, para localizar a cuál pertenece: por número de expediente, por organismo, por fecha o por la materia solicitada.
+- `search_user_requests(reference?, query?)`: solicitudes ya registradas del usuario (organismo, fecha, expediente, referencias alternativas, referencia de la reclamación, qué se pidió). Úsala cuando el documento no esté vinculado a ningún expediente, para localizar a cuál pertenece. Si el documento trae un número de expediente, de registro o de reclamación, llámala PRIMERO con `reference` = ese número (la comparación está normalizada: "CTG 252_26" = "CTG 252/2026" = "252/2026") antes de concluir; después, si hace falta, con `query` (organismo y materia).
 
 Si con el documento y el inventario ya tienes claro el análisis, NO llames a ninguna herramienta: responde directamente. Máximo 4 rondas de herramientas.
 
@@ -102,7 +102,8 @@ Algunos PDF son un EXPEDIENTE COMPLETO remitido por la administración al Consej
 - `denialReason`: motivo de denegación si aplica.
 - `alegationPoints`: argumentos de las alegaciones de la administración (solo tipo alegaciones).
 - `keyPoints`: puntos clave. Obligatorio para resoluciones, reclamaciones, resoluciones de reclamación, respuestas a alegaciones y sentencias.
-- `matchedRequestId`: SOLO si search_user_requests dio una coincidencia clara, el UUID de esa solicitud.
+- `complaintReference`: SOLO en documentos de fase de reclamación (reclamacion, acuse_recibo_reclamacion, inicio_tramitacion_reclamacion, alegaciones, respuesta_alegaciones, subsanacion, audiencia, ampliacion_reclamacion, comunicacion_consejo_administracion, reiteracion_cumplimiento, resolucion_reclamacion): la referencia de la RECLAMACIÓN tal como aparece ("CTG 252/2026", "888/2026 CTPD", "Reclamación nº 2112/2026" → "2112/2026"). Es distinta del nº de expediente de la solicitud (REGAGE…), que sigue yendo en `referenceNumber`. No la confundas con resoluciones citadas en el cuerpo ("R/0342/2024"). null en cualquier otro tipo o si no consta.
+- `matchedRequestId`: SOLO si search_user_requests dio una coincidencia clara (referencia coincidente, o mismo organismo + misma materia + fechas coherentes), el UUID de esa solicitud. Si varias encajan o dudas, null: el sistema propondrá candidatos al usuario.
 
 # REGLAS PARA publicBodyName
 

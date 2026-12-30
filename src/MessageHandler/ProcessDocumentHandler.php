@@ -12,6 +12,7 @@ use App\Service\AI\DocumentAgent\AgenticDocumentAnalyzer;
 use App\Service\Complaint\SuccessAnalysisWarmer;
 use App\Service\Document\AccessRequestMatcher;
 use App\Service\Document\DocumentEffectsApplier;
+use App\Service\Document\Matching\MatchDecision;
 use App\Service\UserNotificationManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
@@ -60,6 +61,7 @@ final class ProcessDocumentHandler
             // inventario de ese expediente — la clave para distinguir
             // solicitud vs acuse y clasificar la fase de reclamación.
             $accessRequest = $document->getAccessRequest();
+            $preLinked = $accessRequest !== null;
             if ($accessRequest === null) {
                 $sourceRef = $document->getSourceMetadata()['expedienteRef'] ?? null;
                 $accessRequest = $this->matcher->matchByReferences($document->getUploadedBy(), [$sourceRef]);
@@ -117,6 +119,17 @@ final class ProcessDocumentHandler
 
                 // Update access request based on document type
                 $this->effectsApplier->apply($accessRequest, $document, $analysis);
+
+                // Certain link of a complaint-phase document: feed back the
+                // complaint reference when complaint.externalId is missing
+                // (never overwrites a different one). After the applier, so a
+                // complaint it just created can receive it.
+                if ($preLinked || in_array($document->getMatchMethod(), [Document::MATCH_REFERENCE, Document::MATCH_SEMANTIC], true)) {
+                    $recorded = $this->matcher->recordComplaintReference($accessRequest, $analysis, $document);
+                    if ($recorded !== null) {
+                        $this->mergeMatchingAudit($document, ['complaintReference' => $recorded]);
+                    }
+                }
             }
 
             $document->setProcessed(true);
@@ -165,6 +178,10 @@ final class ProcessDocumentHandler
     }
 
     /**
+     * Match hierarchy shared with the batch handler (AccessRequestMatcher::decide):
+     * reference → agentic → semantic → suggested (provisional, modal) →
+     * ambiguous (no link, modal with candidates) → create (Request/Receipt) / orphan.
+     *
      * @param array<string, mixed> $analysis
      */
     private function findOrCreateAccessRequest(Document $document, array $analysis): ?AccessRequest
@@ -176,42 +193,27 @@ final class ProcessDocumentHandler
             return $document->getAccessRequest();
         }
 
-        // Agentic match: the agent reviewed the user's registered requests
-        // (search_user_requests) and proposed one. Validate ownership — the
-        // id comes from the model and is never trusted blindly.
-        $matchedRequestId = $analysis['matchedRequestId'] ?? null;
-        if ($matchedRequestId) {
-            $matched = $this->accessRequestRepository->find($matchedRequestId);
-            if ($matched && $matched->getUser() === $user) {
-                $this->logger->info('Matched request agentically', [
-                    'accessRequestId' => (string) $matched->getId(),
-                ]);
-                $document->setMatchMethod(Document::MATCH_REFERENCE);
-                return $matched;
-            }
+        $decision = $this->matcher->decide($user, $document, $analysis);
+        $this->mergeMatchingAudit($document, $decision->toAudit());
+
+        if ($decision->links()) {
+            $document->setMatchMethod($decision->matchMethod());
+
+            return $decision->request;
         }
 
-        // Try to find by reference number (AI-extracted or from source metadata)
-        $referenceNumber = $analysis['referenceNumber'] ?? null;
-        $sourceRef = $document->getSourceMetadata()['expedienteRef'] ?? null;
-
-        $existing = $this->matcher->matchByReferences($user, [$referenceNumber, $sourceRef]);
-        if ($existing) {
-            $document->setMatchMethod(Document::MATCH_REFERENCE);
-            return $existing;
-        }
-
-        // Try to find by keywords in title/description (for related documents with different reference numbers)
-        $existing = $this->matcher->matchByKeywords($user, $analysis);
-        if ($existing) {
-            $document->setMatchMethod(Document::MATCH_KEYWORDS);
-            return $existing;
+        // Ambiguous: never a blind choice and never a duplicate request — the
+        // orphan modal offers the candidates.
+        if ($decision->level === MatchDecision::LEVEL_AMBIGUOUS) {
+            return null;
         }
 
         // For certain document types, we should create a new access request
         if ($analysis['documentType'] === DocumentType::Request ||
             $analysis['documentType'] === DocumentType::Receipt) {
 
+            $referenceNumber = $analysis['referenceNumber'] ?? null;
+            $sourceRef = $document->getSourceMetadata()['expedienteRef'] ?? null;
             $accessRequest = $this->matcher->createFromAnalysis(
                 $user,
                 $analysis,
@@ -227,5 +229,13 @@ final class ProcessDocumentHandler
         }
 
         return null;
+    }
+
+    /** @param array<string, mixed> $audit */
+    private function mergeMatchingAudit(Document $document, array $audit): void
+    {
+        $metadata = $document->getAiMetadata() ?? [];
+        $metadata['matching'] = array_merge($metadata['matching'] ?? [], $audit);
+        $document->setAiMetadata($metadata);
     }
 }

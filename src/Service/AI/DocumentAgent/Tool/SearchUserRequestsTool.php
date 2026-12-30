@@ -7,6 +7,7 @@ namespace App\Service\AI\DocumentAgent\Tool;
 use App\Entity\AccessRequest;
 use App\Repository\AccessRequestRepository;
 use App\Service\AI\DocumentAgent\AnalysisToolContext;
+use App\Service\Document\Matching\ReferenceResolver;
 use Symfony\AI\Agent\Toolbox\Attribute\AsTool;
 
 /**
@@ -17,7 +18,7 @@ use Symfony\AI\Agent\Toolbox\Attribute\AsTool;
  */
 #[AsTool(
     name: 'search_user_requests',
-    description: 'Lista las solicitudes de acceso ya registradas por el usuario (organismo, fecha de envío, estado, nº de expediente y qué se pidió) para localizar a cuál pertenece este documento. Sin argumentos devuelve las más recientes; con reference busca por nº de expediente/registro; con query filtra por texto (organismo o materia). Si identificas la solicitud, devuelve su id en matchedRequestId.',
+    description: 'Lista las solicitudes de acceso ya registradas por el usuario (organismo, fecha de envío, estado, nº de expediente, referencias alternativas, referencia de la reclamación y qué se pidió) para localizar a cuál pertenece este documento. Sin argumentos devuelve las más recientes; con reference busca por nº de expediente/registro o de reclamación (normalizado: "CTG 252_26" = "CTG 252/2026" = "252/2026"); con query filtra por texto (organismo o materia). Si identificas la solicitud, devuelve su id en matchedRequestId.',
 )]
 final class SearchUserRequestsTool
 {
@@ -26,6 +27,7 @@ final class SearchUserRequestsTool
     public function __construct(
         private readonly AnalysisToolContext $context,
         private readonly AccessRequestRepository $accessRequestRepository,
+        private readonly ReferenceResolver $referenceResolver,
     ) {
     }
 
@@ -37,21 +39,37 @@ final class SearchUserRequestsTool
     {
         $owner = $this->context->getOwner();
 
-        // La referencia exacta es el criterio más fuerte: si matchea, es esa.
+        // Pool completo del usuario (acotado, con organismo y reclamación en la
+        // misma consulta): la solicitud buscada puede ser antigua, no vale
+        // quedarse con las N más recientes antes de puntuar. Solo las propias:
+        // el handler rechaza un matchedRequestId de otro usuario.
+        $requests = array_values(array_filter(
+            $this->accessRequestRepository->findForDocumentMatching($owner, null, 500),
+            static fn (AccessRequest $r) => $r->getUser() === $owner,
+        ));
+
+        // La referencia es el criterio más fuerte. Comparación NORMALIZADA
+        // (antes: igualdad exacta, sin la referencia de la reclamación en el
+        // listado — por eso el agente no podía confirmar "CTG 252/2026").
         if ($reference !== '') {
-            $match = $this->accessRequestRepository->findByExternalId($reference, $owner);
-            if ($match) {
-                return "Coincidencia exacta por número de expediente:\n" . $this->formatRequest($match);
+            $resolution = $this->referenceResolver->resolve($owner, [$reference]);
+            $byId = [];
+            foreach ($requests as $request) {
+                $byId[(string) $request->getId()] = $request;
+            }
+            $matches = array_values(array_filter(array_map(static fn (string $id) => $byId[$id] ?? null, $resolution['ids'])));
+            if (\count($matches) === 1) {
+                return sprintf("Coincidencia por referencia (%s):\n", $resolution['label']) . $this->formatRequest($matches[0]);
+            }
+            if (\count($matches) > 1) {
+                return sprintf(
+                    "La referencia %s coincide con %d solicitudes. NO elijas una sin otra señal clara (organismo, fecha, materia); si dudas, deja matchedRequestId en null:\n%s",
+                    $reference,
+                    \count($matches),
+                    implode("\n", array_map(fn (AccessRequest $r) => $this->formatRequest($r), $matches)),
+                );
             }
         }
-
-        // Pool completo del usuario (acotado): la solicitud buscada puede ser
-        // antigua, no vale quedarse con las N más recientes antes de puntuar.
-        $requests = $this->accessRequestRepository->findBy(
-            ['user' => $owner],
-            ['sentAt' => 'DESC'],
-            500,
-        );
 
         // La query se puntúa por tokens (no como substring literal): una
         // descripción larga en lenguaje natural debe encontrar la solicitud
@@ -66,6 +84,8 @@ final class SearchUserRequestsTool
                         $request->getDescription(),
                         $request->getPublicBody()->getName(),
                         (string) $request->getExternalId(),
+                        implode(' ', $request->getAlternativeReferences()),
+                        (string) $request->getComplaint()?->getExternalId(),
                     ]));
                     $score = 0;
                     foreach ($tokens as $token) {
@@ -128,6 +148,12 @@ final class SearchUserRequestsTool
         }
         if ($request->getExternalId()) {
             $bits[] = 'expediente: ' . $request->getExternalId();
+        }
+        if ($request->getAlternativeReferences() !== []) {
+            $bits[] = 'otras referencias: ' . implode(', ', \array_slice($request->getAlternativeReferences(), 0, 5));
+        }
+        if ($request->getComplaint() !== null) {
+            $bits[] = 'reclamación: ' . ($request->getComplaint()->getExternalId() ?? 'sin referencia');
         }
         $description = trim((string) $request->getDescription());
         if ($description !== '') {

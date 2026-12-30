@@ -22,6 +22,7 @@ use App\Enum\DocumentType;
  *  - courtOutcome (solo sentencias) y matchedRequestId/publicBodyType saneados
  *  - plazo de cumplimiento de la resolución de reclamación
  *    (complianceDeadlineDate / compliancePeriod / compliancePeriodUnit)
+ *  - complaintReference (solo documentos de fase de reclamación, con dígitos, ≤100)
  */
 final class DocumentAnalysisNormalizer
 {
@@ -119,6 +120,17 @@ final class DocumentAnalysisNormalizer
             : null;
 
         $data = $this->normalizeComplianceTerm($data);
+
+        // Referencia de la reclamación: solo documentos de fase de
+        // reclamación (igual criterio que compliance*: null en el resto).
+        $complaintReference = $data['complaintReference'] ?? null;
+        $complaintReference = is_string($complaintReference) ? trim((string) preg_replace('/\s+/u', ' ', $complaintReference)) : '';
+        $data['complaintReference'] = $data['documentType']->isComplaintRelated()
+            && $complaintReference !== ''
+            && mb_strlen($complaintReference) <= 100
+            && preg_match('/\d/', $complaintReference)
+            ? $complaintReference
+            : null;
 
         return $data;
     }

@@ -38,7 +38,7 @@ Tamaño máximo de **subida**: 50 MB. Tamaño máximo para **análisis con IA**:
 
 `src/Service/AI/DocumentAgent/AgenticDocumentAnalyzer.php`
 
-El análisis es **agéntico**: un loop de tool-calling (mismo patrón que `AgentChatOrchestrator`, sobre `CustomModelClient::chatWithTools`) que **siempre recibe el inventario del expediente** (tipos, fechas, orígenes y resúmenes de los documentos ya registrados, vía `CaseDocumentInventoryBuilder`) y termina con una llamada final con structured output (`DocumentAnalysisSchema`, `maxOutputTokens` 20k). El orden del handler es **pre-match → análisis → post-match**: antes de analizar se intenta resolver el expediente (documento ya enlazado o `sourceMetadata.expedienteRef`), de modo que el agente analice con contexto; si sigue huérfano, el post-match usa el `matchedRequestId` del agente (validando propietario), la referencia extraída y las keywords.
+El análisis es **agéntico**: un loop de tool-calling (mismo patrón que `AgentChatOrchestrator`, sobre `CustomModelClient::chatWithTools`) que **siempre recibe el inventario del expediente** (tipos, fechas, orígenes y resúmenes de los documentos ya registrados, vía `CaseDocumentInventoryBuilder`) y termina con una llamada final con structured output (`DocumentAnalysisSchema`, `maxOutputTokens` 20k). El orden del handler es **pre-match → análisis → post-match**: antes de analizar se intenta resolver el expediente (documento ya enlazado o `sourceMetadata.expedienteRef`), de modo que el agente analice con contexto; si sigue huérfano, el post-match aplica la jerarquía de «Emparejamiento con solicitudes (Match)»: referencia normalizada → `matchedRequestId` → contenido.
 
 Tools disponibles (en `src/Service/AI/DocumentAgent/Tool/`, autorizadas por `AnalysisToolContext` porque los workers de Messenger no tienen token de Security — las tools nunca aceptan IDs de usuario del modelo):
 
@@ -47,7 +47,7 @@ Tools disponibles (en `src/Service/AI/DocumentAgent/Tool/`, autorizadas por `Ana
 | `list_case_documents` | Refresca el inventario del expediente |
 | `read_case_document(documentId)` | Texto completo de otro documento del expediente (validado: mismo expediente y dueño) |
 | `read_document_pages(first, last)` | Texto por páginas del documento en análisis (≤10 págs/llamada) — para expedientes compuestos |
-| `search_user_requests(reference?, query?)` | Solicitudes registradas del dueño (organismo, fecha, expediente, materia) para el matching agéntico de huérfanos; el agente devuelve `matchedRequestId` |
+| `search_user_requests(reference?, query?)` | Solicitudes registradas del dueño (organismo, fecha, expediente, referencias alternativas, referencia de reclamación, materia) para el matching agéntico de huérfanos; `reference` se compara normalizada (`ReferenceResolver`); el agente devuelve `matchedRequestId` |
 
 Novedades del análisis frente al one-shot:
 
@@ -148,6 +148,7 @@ El prompt instruye al modelo a devolver un objeto JSON con:
 | `isComposite` | boolean | Si el PDF es un expediente compuesto por varias piezas |
 | `subdocuments` | array | Piezas de un expediente compuesto: `{pages, type, description}` |
 | `matchedRequestId` | string | UUID de la solicitud del usuario identificada por el agente (tool `search_user_requests`) |
+| `complaintReference` | string | Solo documentos de fase de reclamación: referencia de la RECLAMACIÓN tal como aparece (`CTG 252/2026`, `888/2026 CTPD`); separada de `referenceNumber`. Nivel 1 del match y retroalimenta `complaint.externalId` |
 | `courtOutcome` | string | Fallo de una sentencia: `estimatorio`, `desestimatorio`, `parcial`, `inadmision` |
 | `publicBodyType` | string | Naturaleza del organismo: `ayuntamiento`, `diputacion`, `consejeria_autonomica`, `ministerio`, `organismo_autonomo`, `universidad`, `otro` — deriva `PublicBody.level` al crear el organismo |
 
@@ -200,38 +201,82 @@ La IA clasifica los documentos en estos tipos:
 
 Cuando se suben varios archivos juntos (por ejemplo, el contenido de un ZIP), `ProcessDocumentBatchHandler` los analiza **secuencialmente con el agente**, pasando a cada documento el contexto incremental del lote (`batchSiblings`: los anteriores ya clasificados con tipo y resumen, los pendientes por nombre). Es la clave del caso REG (justificante + solicitud en el mismo envío): al analizar el segundo documento, el primero ya consta como solicitud. En cuanto un análisis identifica el expediente (`matchedRequestId` o referencia), el resto del lote se analiza con el inventario real. Un documento fallido (p. ej. demasiado grande) no tumba el lote: se registra su `processingError` y se continúa. La llamada multi one-shot (`DocumentAnalyzer::analyzeMultiple()`) se conserva solo como fallback.
 
-## Emparejamiento con solicitudes
+## Emparejamiento con solicitudes (Match)
 
-El matching vive en `App\Service\Document\AccessRequestMatcher` (compartido por ambos handlers). Antes del análisis se hace un **pre-match** sin IA (documento ya enlazado o `sourceMetadata.expedienteRef`); tras el análisis, si sigue huérfano, se prueban por orden: el **`matchedRequestId` propuesto por el agente** (tool `search_user_requests`, validando que la solicitud pertenece al dueño del documento; método registrado `MATCH_REFERENCE`) y después las estrategias clásicas:
+El matching vive en `App\Service\Document\AccessRequestMatcher` y sus piezas de `App\Service\Document\Matching\`. Single y batch usan las mismas funciones: el single llama a `decide()`; el batch llama a `matchStrict()` por documento (resolución temprana del expediente) y a `matchSemantic()` sobre el análisis compartido. Antes del análisis sigue el **pre-match** sin IA: documento ya enlazado o `sourceMetadata.expedienteRef`, comparado ahora de forma normalizada.
 
-### 1. Emparejamiento por número de referencia
+La decisión (nivel, score, motivos, candidatos) se guarda en `Document.aiMetadata['matching']`. De ahí la leen los modales, que no recalculan nada.
 
-El handler busca una solicitud existente por número de referencia. Comprueba tanto el `referenceNumber` extraído por la IA como el `expedienteRef` del `sourceMetadata` del documento (establecido por el webhook del agente):
+| Nivel | Cuándo | `matchMethod` | Modal |
+|---|---|---|---|
+| 1 `reference` | Referencia normalizada **única**: primero `complaintReference`, `referenceNumber` y `expedienteRef`; después las extraídas del contenido | `reference` | No |
+| 2 `agentic` | `matchedRequestId` del agente, propio y de fase compatible | `reference` | No |
+| 3 `semantic` | Score de contenido ≥ `SEMANTIC_HIGH` (0,70) y ≥ `SEMANTIC_MARGIN` (0,15) por encima del segundo | `semantic` | No (score y motivos auditados) |
+| 4a `suggested` | Mejor candidato en [`SEMANTIC_LOW` 0,35, 0,70) con margen | `keywords` (enlace provisional) | **Verificar asociaciones** con la propuesta arriba |
+| 4b `ambiguous` | Varias solicitudes con la misma referencia, o empate de contenido (margen < 0,15) | — (sin enlace) | **Huérfano** con «Posibles coincidencias» arriba |
+| 5 `none` | Nada ≥ 0,35 | — | Huérfano como hoy (o creación si es Request/Receipt) |
 
-```php
-$referenceNumber = $analysis['referenceNumber'] ?? null;
-$sourceRef = $document->getSourceMetadata()['expedienteRef'] ?? null;
-```
+Un caso `ambiguous` **nunca** crea una solicitud nueva ni elige a ciegas. Un `matchedRequestId` de fase incompatible (por ejemplo, una resolución de reclamación propuesta para una solicitud sin reclamación) no enlaza: se baja al nivel de contenido con la señal «propuesta del agente».
 
-Ambos se prueban contra `findByExternalId()`, que también busca en el campo JSON `alternativeReferences`.
+`MATCH_KEYWORDS` conserva su valor `keywords` porque el JS (`matchMethod === 'keywords'`) y `findKeywordMatchedByUser` lo leen como «pendiente de confirmación». Desde este cambio también cubre las sugerencias de contenido; `confirm-match` lo pasa a `reference` como antes.
 
-Método de emparejamiento registrado: `Document::MATCH_REFERENCE`
+### 1. Referencia normalizada
 
-### 2. Emparejamiento por palabras clave
+`ReferenceNormalizer` (puro) hace equivalentes:
+- `CTG 252_26` = `CTG 252/2026` = `ctg-252-2026` = `252/2026`. El organismo es opcional; si consta en los dos lados, debe coincidir.
+- `888_2026 CTPD` = `888/2026 CTPD` = `CTPDA 888/2026`. Los alias son los de CLAUDE.md: CTPD/CTPDA, CTAR/CTA, CTCLM/CRT.
+- `Reclamación nº 02112/2026` = `2112/2026`: se quitan las palabras de relleno y los ceros a la izquierda.
+- `regage26E…` = `REGAGE26e…` y `2026-935306` = `2026/935306`: esqueleto alfanumérico.
 
-Si no se encuentra coincidencia por número de referencia, el handler extrae palabras clave del análisis — identificadores de contrato, códigos de plataforma, números de expediente, referencias de NIF/CIF — y busca solicitudes cuyo título o descripción las contenga:
+`RES-2026/1987` y `RECL-2026/1407` son genéricos (año delante), no números de reclamación.
 
-```php
-$existing = $this->accessRequestRepository->findByKeywords($keywords, $user);
-```
+`ReferenceResolver` compara contra el índice de referencias del usuario: `externalId`, `alternativeReferences`, `complaint.externalId` y su historial `externalIds`. Es una sola consulta escalar y la comparación se hace en PHP. Sustituye a `findByExternalId()`, que tenía tres problemas: igualdad exacta, `setMaxResults(1)` sin orden, y un `CAST(alternativeReferences AS TEXT) LIKE` que nunca encuentra referencias con `/`, porque la columna `json` las guarda escapadas como `\/`. `findByExternalId()` sigue existiendo solo para el webhook del agente, que no se ha tocado.
 
-Patrones de palabras clave extraídos:
-- Números de contrato: `2020/011739`
-- Códigos de ruta: `VCM-036`, `DIV-123`
-- Números de expediente: `AYTOZAM-SEIS-4420/2025`
-- NIF/CIF: `A12345678`
+`ReferenceExtractor` extrae referencias del contenido con regex. Lee el nombre de fichero, `summary`, `requestTitle`, `requestDescription`, `keyPoints` y los primeros 2.500 caracteres de `fullText`, porque el cuerpo de una resolución cita otras resoluciones. Extrae:
+- REGAGE, AC… y «expediente nº X», siempre.
+- Números de reclamación con garante (`CTG 252_26`, `888/2026 CTPD`, `Reclamación nº 2112/2026`), solo en documentos de fase de reclamación.
 
-Método de emparejamiento registrado: `Document::MATCH_KEYWORDS`
+### Retroalimentación de la referencia de reclamación
+
+Tras un enlace cierto (`reference`/`agentic`/`semantic`, documento ya enlazado, `confirm-match` o enlace manual), `AccessRequestMatcher::recordComplaintReference()` rellena `complaint.externalId` si está vacío. Toma la referencia de `complaintReference`, o en su defecto de un `referenceNumber` o una referencia extraída con forma «NNN/AAAA + garante». La guarda en forma canónica (`CTPD 888/2026`).
+
+**Nunca pisa** una referencia distinta: devuelve `conflict` y lo registra en el log. Tampoco toca nada si la referencia es la de la propia solicitud. El resultado queda en `aiMetadata['matching']['complaintReference']` (`recorded|already_known|conflict|no_complaint`). Se ejecuta después de `DocumentEffectsApplier`, para que una reclamación recién creada pueda recibirla.
+
+### 2. Agéntico
+
+`search_user_requests` muestra ahora `otras referencias` y `reclamación` de cada solicitud. Su parámetro `reference` usa el mismo `ReferenceResolver`: si hay una coincidencia, la devuelve; si hay varias, las lista con la instrucción «no elijas sin otra señal».
+
+El contexto de documento huérfano (código de `AgenticDocumentAnalyzer`) pide que se llame con `reference` = la referencia del documento antes de concluir. El listón para devolver `matchedRequestId` no baja: solo con una coincidencia clara.
+
+### 3–4. Contenido (`RequestMatchScorer`)
+
+Puntuación determinista sobre el análisis ya hecho, sin embeddings ni llamadas extra. El pool son las 500 solicitudes más recientes del usuario, con organismo, reclamación y garante cargados en una sola consulta.
+
+| Señal | Peso |
+|---|---|
+| Organismo: tokens distintivos de `publicBodyName` contenidos en el organismo de la solicitud (se ignoran «ayuntamiento», «consejería»…) | 0,30 (completo) / 0,15 (≥ mitad) |
+| Tema: solape de tokens de título, descripción, resumen y puntos clave frente a título y descripción de la solicitud (≥ 2 tokens) | 0,35 × solape |
+| Fecha del documento ≥ `sentAt` | 0,10 |
+| Documento de reclamación y solicitud con reclamación | 0,10 |
+| Identificador clásico (contrato, NIF, código) en título o descripción (`extractKeywords`) | 0,20 |
+| Mismo año o mismo garante de referencia: solo refuerzo, si organismo + tema ≥ 0,15 | 0,05 cada uno |
+| Propuesta del agente rebajada | 0,10 |
+
+Incompatibilidades (no enlaza nunca):
+- Borrador sin enviar, para cualquier documento que no sea Request/Receipt.
+- Documento de reclamación para una solicitud sin reclamación, salvo los que la abren (reclamación, acuse o inicio de tramitación), que pueden llegar antes de que exista la fila `complaint`.
+- Documento fechado más de un día antes del envío (salvo Request/Receipt).
+
+### Re-match de huérfanos
+
+`app:rematch-orphaned-documents` ejecuta la misma jerarquía (`decide()`) sobre el análisis guardado, sin volver a llamar a la IA. Va en **dry-run por defecto** e informa del nivel alcanzado por cada documento.
+
+Con `--apply`:
+- Enlaza los niveles `reference`/`agentic`/`semantic` y retroalimenta la referencia de reclamación.
+- Los `suggested` quedan como enlace provisional (`keywords`).
+- Los `ambiguous`/`none` siguen huérfanos, con los candidatos guardados para el modal.
+
+Opciones: `--user=<email>` y `--limit`. No aplica efectos de estado (igual que antes). `--dry-run` se acepta por compatibilidad.
 
 ### 3. Creación automática
 
@@ -303,7 +348,15 @@ Tras guardar, la lista se refresca sin recargar la página volviendo a pedir el 
 
 ## Gestión de documentos huérfanos
 
-Los documentos subidos sin estar enlazados a una solicitud (o que la IA no ha podido emparejar) están disponibles en el modal "Importar documento sin asignar". El modal muestra:
+Los documentos subidos sin estar enlazados a una solicitud (o que la IA no ha podido emparejar) están disponibles en el modal "Importar documento sin asignar".
+
+Tras una subida, `orphanLinkModal` muestra primero la sección **«Posibles coincidencias»** (`#matchCandidates`): hasta 5 candidatos de `candidates[]`, ordenados por score, con porcentaje y motivos. Un clic enlaza con el mismo `POST /documentos/{id}/link`. Debajo siguen intactas las sugeridas por fecha u organismo, la búsqueda y la lista completa.
+
+`keywordMatchModal` («Verificar asociaciones») muestra primero la **coincidencia propuesta** (`proposal`: el enlace provisional, con score y motivos). Confirmar y Rechazar funcionan como antes, y las «Otras posibles coincidencias» se enlazan con un clic.
+
+Contrato JSON (`/documentos/status`, `/documentos/orphaned`; `/documentos/keyword-matched` añade `proposal`): `candidates[]` = `{requestId, title, externalId, complaintReference, publicBodyName, sentAt, status, statusLabel, url, score, reasons[]}`, ordenado por score. Las solicitudes de todos los candidatos se cargan en una consulta por petición, sin N+1. `status` añade `matchLevel` y `matchReasons`.
+
+El modal de detalle de una solicitud muestra:
 - Nombre y tipo del documento
 - Fecha de subida
 - Nombre del organismo público detectado

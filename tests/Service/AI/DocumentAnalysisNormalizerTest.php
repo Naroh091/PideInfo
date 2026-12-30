@@ -256,4 +256,19 @@ final class DocumentAnalysisNormalizerTest extends TestCase
         $this->assertNull($result['compliancePeriod']);
         $this->assertNull($result['compliancePeriodUnit']);
     }
+
+    public function testComplaintReferenceKeptOnlyForComplaintPhaseDocuments(): void
+    {
+        $resolution = $this->normalize(['documentType' => 'resolucion_reclamacion', 'complaintReference' => '  CTG   252/2026 ']);
+        $start = $this->normalize(['documentType' => 'inicio_tramitacion_reclamacion', 'complaintReference' => '888/2026 CTPD']);
+        $response = $this->normalize(['documentType' => 'resolucion', 'complaintReference' => '2112/2026']);
+        $noDigits = $this->normalize(['documentType' => 'resolucion_reclamacion', 'complaintReference' => 'sin referencia']);
+        $missing = $this->normalize(['documentType' => 'alegaciones']);
+
+        $this->assertSame('CTG 252/2026', $resolution['complaintReference']);
+        $this->assertSame('888/2026 CTPD', $start['complaintReference']);
+        $this->assertNull($response['complaintReference'], 'not a complaint-phase document');
+        $this->assertNull($noDigits['complaintReference']);
+        $this->assertNull($missing['complaintReference']);
+    }
 }

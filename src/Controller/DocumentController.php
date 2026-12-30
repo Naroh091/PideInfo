@@ -11,6 +11,7 @@ use App\Message\ProcessDocumentBatchMessage;
 use App\Message\ProcessDocumentMessage;
 use App\Repository\AccessRequestRepository;
 use App\Repository\DocumentRepository;
+use App\Service\Document\AccessRequestMatcher;
 use App\Service\Document\DocumentEffectsApplier;
 use App\Service\Document\DocumentIngestionFilter;
 use Doctrine\ORM\EntityManagerInterface;
@@ -260,11 +261,14 @@ class DocumentController extends AbstractController
         $user = $this->getUser();
 
         $docs = $this->documentRepository->findOrphanedByUser($user);
+        $requestsById = $this->loadCandidateRequests($user, $docs);
 
         $result = [];
         foreach ($docs as $document) {
             $aiMetadata = $document->getAiMetadata();
             $result[] = [
+                'candidates' => $this->candidatesFor($document, $requestsById),
+                'matchLevel' => $aiMetadata['matching']['level'] ?? null,
                 'id' => (string) $document->getId(),
                 'name' => $document->getOriginalFilename(),
                 'type' => $document->getType(),
@@ -370,10 +374,23 @@ class DocumentController extends AbstractController
         $user = $this->getUser();
 
         $documents = $this->documentRepository->findKeywordMatchedByUser($user);
+        $requestsById = $this->loadCandidateRequests($user, $documents);
 
         $result = [];
         foreach ($documents as $document) {
             $accessRequest = $document->getAccessRequest();
+            $candidates = $this->candidatesFor($document, $requestsById);
+            // The provisional link is the proposal shown first; its signal
+            // comes from the stored matching audit (score + reasons).
+            $proposal = null;
+            if ($accessRequest) {
+                foreach ($candidates as $candidate) {
+                    if ($candidate['requestId'] === (string) $accessRequest->getId()) {
+                        $proposal = $candidate;
+                    }
+                }
+                $proposal ??= $this->candidateRow($accessRequest, null, ['enlace por identificadores en el título o la descripción']);
+            }
             $result[] = [
                 'id' => (string) $document->getId(),
                 'name' => $document->getOriginalFilename(),
@@ -383,6 +400,11 @@ class DocumentController extends AbstractController
                     'id' => (string) $accessRequest->getId(),
                     'title' => $accessRequest->getTitle(),
                 ] : null,
+                'proposal' => $proposal,
+                'candidates' => array_values(array_filter(
+                    $candidates,
+                    static fn (array $c) => $proposal === null || $c['requestId'] !== $proposal['requestId'],
+                )),
             ];
         }
 
@@ -390,7 +412,7 @@ class DocumentController extends AbstractController
     }
 
     #[Route('/{id}/confirm-match', name: 'app_document_confirm_match', methods: ['POST'])]
-    public function confirmMatch(Document $document): JsonResponse
+    public function confirmMatch(Document $document, AccessRequestMatcher $matcher): JsonResponse
     {
         /** @var User $user */
         $user = $this->getUser();
@@ -401,6 +423,9 @@ class DocumentController extends AbstractController
 
         // User confirms the keyword match - change to reference match (confirmed)
         $document->setMatchMethod(Document::MATCH_REFERENCE);
+        if ($document->getAccessRequest()) {
+            $this->recordComplaintReference($matcher, $document);
+        }
         $this->entityManager->flush();
 
         return new JsonResponse(['success' => true, 'message' => 'Asociacion confirmada']);
@@ -428,7 +453,8 @@ class DocumentController extends AbstractController
     public function linkToRequest(
         Request $request,
         Document $document,
-        DocumentEffectsApplier $effectsApplier
+        DocumentEffectsApplier $effectsApplier,
+        AccessRequestMatcher $matcher,
     ): JsonResponse {
         /** @var User $user */
         $user = $this->getUser();
@@ -472,6 +498,10 @@ class DocumentController extends AbstractController
             $analysis['documentType'] = $document->getType();
             $effectsApplier->apply($accessRequest, $document, $analysis);
         }
+
+        // The user picked the request: a complaint-phase document can now
+        // fill a missing complaint.externalId (never overwrites).
+        $this->recordComplaintReference($matcher, $document);
 
         $this->entityManager->flush();
 
@@ -566,11 +596,19 @@ class DocumentController extends AbstractController
         $hasProcessed = false;
         $hasKeywordMatched = false;
 
-        foreach ($documentIds as $id) {
-            $document = $this->documentRepository->find($id);
-            if (!$document || $document->getUploadedBy() !== $user) {
-                continue;
-            }
+        // One query for the documents and one for every candidate request
+        // (was: one find() per id).
+        $documents = [];
+        foreach ($this->documentRepository->findBy(['id' => array_values(array_filter($documentIds, 'is_string'))]) as $document) {
+            $documents[(string) $document->getId()] = $document;
+        }
+        $documents = array_values(array_filter(
+            array_map(static fn ($id) => \is_string($id) ? ($documents[$id] ?? null) : null, $documentIds),
+            static fn (?Document $d) => $d !== null && $d->getUploadedBy() === $user,
+        ));
+        $requestsById = $this->loadCandidateRequests($user, $documents);
+
+        foreach ($documents as $document) {
 
             $accessRequest = $document->getAccessRequest();
             $isProcessed = $document->isProcessed();
@@ -591,6 +629,9 @@ class DocumentController extends AbstractController
                 'type' => $document->getType(),
                 'typeLabel' => $document->getTypeLabel(),
                 'matchMethod' => $document->getMatchMethod(),
+                'matchLevel' => $aiMetadata['matching']['level'] ?? null,
+                'matchReasons' => $aiMetadata['matching']['reasons'] ?? [],
+                'candidates' => $this->candidatesFor($document, $requestsById),
                 'error' => $document->getProcessingError(),
                 'downloadUrl' => $this->generateUrl('app_document_download', ['id' => $document->getId()]),
                 'publicBodyName' => $aiMetadata['publicBodyName'] ?? null,
@@ -674,6 +715,96 @@ class DocumentController extends AbstractController
                 'Content-Disposition' => sprintf('attachment; filename="%s"', $zipFilename),
             ]
         );
+    }
+
+    /**
+     * Every request referenced by the stored matching candidates of these
+     * documents, loaded in ONE query (no N+1 per document or per candidate).
+     *
+     * @param iterable<Document> $documents
+     * @return array<string, AccessRequest>
+     */
+    private function loadCandidateRequests(User $user, iterable $documents): array
+    {
+        $ids = [];
+        foreach ($documents as $document) {
+            foreach ($document->getAiMetadata()['matching']['candidates'] ?? [] as $candidate) {
+                if (\is_string($candidate['requestId'] ?? null)) {
+                    $ids[$candidate['requestId']] = true;
+                }
+            }
+        }
+        if ($ids === []) {
+            return [];
+        }
+
+        $byId = [];
+        foreach ($this->accessRequestRepository->findForDocumentMatching($user, array_keys($ids), \count($ids)) as $request) {
+            $byId[(string) $request->getId()] = $request;
+        }
+
+        return $byId;
+    }
+
+    /**
+     * Modal contract: candidates[] ordered by score desc, each
+     * {requestId, title, externalId, complaintReference, publicBodyName,
+     *  sentAt, status, statusLabel, url, score, reasons[]}. Requests no longer
+     * visible to the user are dropped.
+     *
+     * @param array<string, AccessRequest> $requestsById
+     * @return list<array<string, mixed>>
+     */
+    private function candidatesFor(Document $document, array $requestsById): array
+    {
+        $rows = [];
+        foreach ($document->getAiMetadata()['matching']['candidates'] ?? [] as $candidate) {
+            $request = $requestsById[$candidate['requestId'] ?? ''] ?? null;
+            if ($request === null) {
+                continue;
+            }
+            $rows[] = $this->candidateRow($request, isset($candidate['score']) ? (float) $candidate['score'] : null, array_values(array_filter($candidate['reasons'] ?? [], 'is_string')));
+        }
+        usort($rows, static fn (array $a, array $b) => ($b['score'] ?? 0) <=> ($a['score'] ?? 0));
+
+        return $rows;
+    }
+
+    /**
+     * @param list<string> $reasons
+     * @return array<string, mixed>
+     */
+    private function candidateRow(AccessRequest $request, ?float $score, array $reasons): array
+    {
+        return [
+            'requestId' => (string) $request->getId(),
+            'title' => $request->getTitle(),
+            'externalId' => $request->getExternalId(),
+            'complaintReference' => $request->getComplaint()?->getExternalId(),
+            'publicBodyName' => $request->getPublicBody()->getName(),
+            'sentAt' => $request->getSentAt()?->format('d/m/Y'),
+            'status' => $request->getInternalState(),
+            'statusLabel' => $request->getInternalStateLabel(),
+            'url' => $this->generateUrl('app_solicitudes_show', ['id' => $request->getId()]),
+            'score' => $score !== null ? round($score, 2) : null,
+            'reasons' => $reasons,
+        ];
+    }
+
+    private function recordComplaintReference(AccessRequestMatcher $matcher, Document $document): void
+    {
+        $accessRequest = $document->getAccessRequest();
+        if ($accessRequest === null) {
+            return;
+        }
+        $analysis = $document->getAiMetadata() ?? [];
+        $analysis['documentType'] = $document->getType();
+        $recorded = $matcher->recordComplaintReference($accessRequest, $analysis, $document);
+        if ($recorded !== null) {
+            $metadata = $document->getAiMetadata() ?? [];
+            $metadata['matching'] = array_merge($metadata['matching'] ?? [], ['complaintReference' => $recorded]);
+            $document->setAiMetadata($metadata);
+        }
     }
 
     private function canAccessDocument(Document $document): bool

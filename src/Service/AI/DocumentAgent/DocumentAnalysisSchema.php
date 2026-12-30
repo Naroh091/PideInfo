@@ -11,7 +11,8 @@ namespace App\Service\AI\DocumentAgent;
  * (isComposite/subdocuments), justificantes REG, matching agéntico
  * (matchedRequestId), fallo judicial (courtOutcome), nivel del organismo
  * (publicBodyType) y plazo de cumplimiento de una resolución estimatoria de
- * reclamación (complianceDeadlineDate / compliancePeriod / compliancePeriodUnit). La validación semántica fina (whitelists, cross-checks)
+ * reclamación (complianceDeadlineDate / compliancePeriod / compliancePeriodUnit) y referencia de la
+ * reclamación (complaintReference, separada de referenceNumber). La validación semántica fina (whitelists, cross-checks)
  * vive en DocumentAnalysisNormalizer.
  */
 final class DocumentAnalysisSchema
@@ -86,6 +87,10 @@ final class DocumentAnalysisSchema
                         'description' => ['type' => 'string'],
                     ],
                 ],
+            ],
+            'complaintReference' => [
+                'type' => ['string', 'null'],
+                'description' => 'Solo documentos de fase de reclamación (reclamación, acuse, inicio, alegaciones, audiencia, resolución, comunicaciones o reiteraciones del garante): referencia de la RECLAMACIÓN tal como aparece en el documento (p. ej. "CTG 252/2026", "888/2026 CTPD", "2112/2026"); null en cualquier otro tipo o si no consta',
             ],
             'matchedRequestId' => [
                 'type' => ['string', 'null'],

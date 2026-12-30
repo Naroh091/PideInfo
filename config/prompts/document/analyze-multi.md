@@ -41,7 +41,8 @@ Cada documento tiene su PROPIO tipo, fecha y resumen. NO clasifiques todos los d
             "hearing_days_type": null,
             "complianceDeadlineDate": null,
             "compliancePeriod": null,
-            "compliancePeriodUnit": null
+            "compliancePeriodUnit": null,
+            "complaintReference": "solo documentos de fase de reclamación: referencia de la RECLAMACIÓN tal como aparece (p. ej. 'CTG 252/2026', '888/2026 CTPD'); null en otros tipos"
         }
     ]
 }

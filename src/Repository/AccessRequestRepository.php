@@ -306,32 +306,80 @@ class AccessRequestRepository extends ServiceEntityRepository
     }
 
     /**
-     * Find an access request by searching for keywords in title and description.
-     * Used to match related documents that may have different reference numbers.
+     * Light reference index of every request visible to the user, for the
+     * normalized reference match (AccessRequestMatcher::resolveReferences).
+     * Scalar query — no hydration, no N+1 — comparison happens in PHP because
+     * the normalization (CTG 252_26 = 252/2026) cannot be expressed in SQL, and
+     * because CAST(alternativeReferences AS TEXT) LIKE fails on any reference
+     * with "/" (the json column stores it escaped as "\/").
      *
-     * @param string[] $keywords Keywords to search for (e.g., contract IDs, identifiers)
+     * @return list<array{id: string, refs: list<array{0: string, 1: string}>}>
      */
-    public function findByKeywords(array $keywords, User $user): ?AccessRequest
+    public function findReferenceIndexForUser(User $user): array
     {
-        if (empty($keywords)) {
-            return null;
+        $rows = $this->createQueryBuilderForUser($user)
+            ->leftJoin('ar.complaint', 'c')
+            ->select('ar.id AS id, ar.externalId AS externalId, ar.alternativeReferences AS alternativeReferences, c.externalId AS complaintExternalId, c.externalIds AS complaintExternalIds')
+            ->getQuery()
+            ->getScalarResult();
+
+        $decode = static function (mixed $value): array {
+            if (\is_string($value)) {
+                $value = json_decode($value, true);
+            }
+
+            return \is_array($value) ? array_values(array_filter($value, 'is_string')) : [];
+        };
+
+        $index = [];
+        foreach ($rows as $row) {
+            $refs = [];
+            if (\is_string($row['externalId'] ?? null) && $row['externalId'] !== '') {
+                $refs[] = ['externalId', $row['externalId']];
+            }
+            foreach ($decode($row['alternativeReferences'] ?? null) as $alt) {
+                $refs[] = ['alternativeReference', $alt];
+            }
+            $complaintRefs = $decode($row['complaintExternalIds'] ?? null);
+            if (\is_string($row['complaintExternalId'] ?? null) && $row['complaintExternalId'] !== '') {
+                array_unshift($complaintRefs, $row['complaintExternalId']);
+            }
+            foreach (array_unique($complaintRefs) as $complaintRef) {
+                $refs[] = ['complaint', $complaintRef];
+            }
+            if ($refs !== []) {
+                $index[] = ['id' => (string) $row['id'], 'refs' => $refs];
+            }
         }
 
-        $qb = $this->createQueryBuilderForUser($user);
+        return $index;
+    }
 
-        // Build OR conditions for each keyword
-        $orConditions = [];
-        foreach ($keywords as $index => $keyword) {
-            $param = 'keyword' . $index;
-            $orConditions[] = "ar.title LIKE :$param OR ar.description LIKE :$param";
-            $qb->setParameter($param, '%' . $keyword . '%');
+    /**
+     * Requests visible to the user with everything the content scorer reads
+     * (public body, complaint, law → garante) fetched in ONE query.
+     *
+     * @param list<string>|null $ids restrict to these ids (null = whole pool)
+     * @return list<AccessRequest> most recently sent first
+     */
+    public function findForDocumentMatching(User $user, ?array $ids = null, int $limit = 500): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        $qb = $this->createQueryBuilderForUser($user)
+            ->leftJoin('ar.complaint', 'c')->addSelect('c')
+            ->leftJoin('ar.publicBody', 'pb')->addSelect('pb')
+            ->leftJoin('ar.applicableLaw', 'law')->addSelect('law')
+            ->leftJoin('law.complaintOrganism', 'co')->addSelect('co')
+            ->orderBy('ar.sentAt', 'DESC')
+            ->addOrderBy('ar.createdAt', 'DESC')
+            ->setMaxResults($limit);
+        if ($ids !== null) {
+            $qb->andWhere('ar.id IN (:ids)')->setParameter('ids', $ids);
         }
 
-        $qb->andWhere('(' . implode(') OR (', $orConditions) . ')')
-           ->orderBy('ar.createdAt', 'DESC')
-           ->setMaxResults(1);
-
-        return $qb->getQuery()->getOneOrNullResult();
+        return $qb->getQuery()->getResult();
     }
 
     /**

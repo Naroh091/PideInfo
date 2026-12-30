@@ -3,10 +3,11 @@
 namespace App\Command;
 
 use App\Entity\Document;
-use App\Repository\AccessRequestRepository;
 use App\Repository\DocumentRepository;
+use App\Repository\UserRepository;
+use App\Service\Document\AccessRequestMatcher;
+use App\Service\Document\Matching\MatchDecision;
 use Doctrine\ORM\EntityManagerInterface;
-use Psr\Log\LoggerInterface;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -14,17 +15,32 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 
+/**
+ * Re-runs the document match hierarchy (AccessRequestMatcher::decide, the
+ * same code as the upload handlers) over orphaned documents, using the
+ * analysis already stored in aiMetadata — no new AI call.
+ *
+ * DRY-RUN BY DEFAULT: prints the level reached per document
+ * (reference / agentic / semantic / suggested / ambiguous / none). Only
+ * --apply writes:
+ *  - reference/agentic/semantic → link (MATCH_REFERENCE / MATCH_SEMANTIC) and
+ *    feed back a missing complaint reference (never overwrites);
+ *  - suggested → provisional link (MATCH_KEYWORDS) so the verification modal
+ *    asks the user;
+ *  - ambiguous/none → stays orphan; the candidates are stored for the modal.
+ * Document effects (status, deadlines) are NOT applied, as before.
+ */
 #[AsCommand(
     name: 'app:rematch-orphaned-documents',
-    description: 'Try to match orphaned documents (without access request) to existing requests',
+    description: 'Try to match orphaned documents (without access request) to existing requests (dry-run unless --apply)',
 )]
 class RematchOrphanedDocumentsCommand extends Command
 {
     public function __construct(
         private readonly DocumentRepository $documentRepository,
-        private readonly AccessRequestRepository $accessRequestRepository,
+        private readonly UserRepository $userRepository,
+        private readonly AccessRequestMatcher $matcher,
         private readonly EntityManagerInterface $entityManager,
-        private readonly LoggerInterface $logger,
     ) {
         parent::__construct();
     }
@@ -32,148 +48,98 @@ class RematchOrphanedDocumentsCommand extends Command
     protected function configure(): void
     {
         $this
-            ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Run without making changes')
+            ->addOption('apply', null, InputOption::VALUE_NONE, 'Write the links (default: dry-run, nothing is changed)')
+            ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Kept for compatibility: dry-run is now the default')
             ->addOption('limit', 'l', InputOption::VALUE_REQUIRED, 'Maximum number of documents to process', 100)
+            ->addOption('user', 'u', InputOption::VALUE_REQUIRED, 'Only orphaned documents uploaded by this user (email)')
         ;
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $io = new SymfonyStyle($input, $output);
-        $dryRun = $input->getOption('dry-run');
+        $apply = (bool) $input->getOption('apply') && !$input->getOption('dry-run');
         $limit = (int) $input->getOption('limit');
 
-        if ($dryRun) {
-            $io->note('Running in dry-run mode - no changes will be made');
+        $io->title('Rematching Orphaned Documents');
+        if (!$apply) {
+            $io->note('Dry-run (default): no changes will be made. Use --apply to write.');
         }
 
-        $io->title('Rematching Orphaned Documents');
+        $email = $input->getOption('user');
+        if ($email !== null) {
+            $user = $this->userRepository->findOneBy(['email' => $email]);
+            if ($user === null) {
+                $io->error(sprintf('User %s not found.', $email));
 
-        // Find orphaned documents (processed but no access request)
-        $orphanedDocuments = $this->documentRepository->findOrphanedDocuments($limit);
-
+                return Command::FAILURE;
+            }
+            $orphanedDocuments = $this->documentRepository->findOrphanedByUser($user, $limit);
+        } else {
+            $orphanedDocuments = $this->documentRepository->findOrphanedDocuments($limit);
+        }
         if (empty($orphanedDocuments)) {
             $io->success('No orphaned documents found.');
+
             return Command::SUCCESS;
         }
 
-        $io->info(sprintf('Found %d orphaned documents to process', count($orphanedDocuments)));
-
-        $matched = 0;
-        $notMatched = 0;
+        $rows = [];
+        $counts = array_fill_keys([
+            MatchDecision::LEVEL_REFERENCE, MatchDecision::LEVEL_AGENTIC, MatchDecision::LEVEL_SEMANTIC,
+            MatchDecision::LEVEL_SUGGESTED, MatchDecision::LEVEL_AMBIGUOUS, MatchDecision::LEVEL_NONE,
+        ], 0);
 
         foreach ($orphanedDocuments as $document) {
-            $io->section(sprintf('Processing: %s', $document->getOriginalFilename()));
+            $analysis = $document->getAiMetadata() ?? [];
+            $analysis['documentType'] = $document->getType();
 
-            $user = $document->getUploadedBy();
-            $accessRequest = null;
-            $matchMethod = null;
+            $decision = $this->matcher->decide($document->getUploadedBy(), $document, $analysis);
+            $counts[$decision->level]++;
 
-            // Try to match by reference number from AI metadata
-            $aiMetadata = $document->getAiMetadata();
-            $referenceNumber = $aiMetadata['referenceNumber'] ?? null;
-            if ($referenceNumber) {
-                $accessRequest = $this->accessRequestRepository->findByExternalId($referenceNumber, $user);
-                if ($accessRequest) {
-                    $matchMethod = Document::MATCH_REFERENCE;
-                    $io->text(sprintf('  -> Matched by reference number: %s', $referenceNumber));
-                }
-            }
+            $rows[] = [
+                mb_strimwidth($document->getOriginalFilename(), 0, 45, '…'),
+                $decision->level,
+                $decision->score !== null ? sprintf('%.2f', $decision->score) : '—',
+                $decision->request ? mb_strimwidth($decision->request->getTitle(), 0, 40, '…') : sprintf('%d candidatos', \count($decision->candidates)),
+                mb_strimwidth(implode(' · ', $decision->reasons), 0, 80, '…'),
+            ];
 
-            // Try to match by keywords from AI metadata and filename
-            if (!$accessRequest) {
-                $keywords = $this->extractKeywordsFromDocument($document);
-                if (!empty($keywords)) {
-                    $accessRequest = $this->accessRequestRepository->findByKeywords($keywords, $user);
-                    if ($accessRequest) {
-                        $matchMethod = Document::MATCH_KEYWORDS;
-                        $io->text(sprintf('  -> Matched by keywords: %s', implode(', ', $keywords)));
-                    }
-                }
-            }
-
-            if ($accessRequest) {
-                $io->text(sprintf('  -> Linking to request: %s', $accessRequest->getTitle()));
-
-                if (!$dryRun) {
-                    $document->setAccessRequest($accessRequest);
-                    $document->setMatchMethod($matchMethod);
-                    $this->entityManager->flush();
-                }
-
-                $matched++;
-            } else {
-                $io->text('  -> No match found');
-                $notMatched++;
+            if ($apply) {
+                $this->apply($document, $decision, $analysis);
             }
         }
 
-        $io->newLine();
-        $io->table(
-            ['Result', 'Count'],
-            [
-                ['Matched', $matched],
-                ['Not matched', $notMatched],
-                ['Total processed', count($orphanedDocuments)],
-            ]
-        );
+        $io->table(['Documento', 'Nivel', 'Score', 'Solicitud', 'Motivo'], $rows);
+        $io->table(['Nivel', 'Documentos'], array_map(null, array_keys($counts), array_values($counts)));
 
-        if ($dryRun && $matched > 0) {
-            $io->warning('Run without --dry-run to apply changes');
-        } elseif ($matched > 0) {
-            $io->success(sprintf('Successfully matched %d documents', $matched));
+        if ($apply) {
+            $this->entityManager->flush();
+            $io->success('Applied.');
         } else {
-            $io->info('No documents could be matched');
+            $io->warning('Dry-run: run with --apply to write these links.');
         }
 
         return Command::SUCCESS;
     }
 
-    /**
-     * Extract keywords from document metadata that could be used for matching.
-     *
-     * @return string[]
-     */
-    private function extractKeywordsFromDocument(Document $document): array
+    /** @param array<string, mixed> $analysis */
+    private function apply(Document $document, MatchDecision $decision, array $analysis): void
     {
-        $keywords = [];
+        $metadata = $document->getAiMetadata() ?? [];
+        $metadata['matching'] = $decision->toAudit() + ['source' => 'app:rematch-orphaned-documents'];
 
-        // Extract from AI metadata
-        $aiMetadata = $document->getAiMetadata();
-        if ($aiMetadata) {
-            // Combine title and description for keyword extraction
-            $text = ($aiMetadata['requestDescription'] ?? '') . ' ' . ($aiMetadata['requestTitle'] ?? '');
-
-            // Extract contract/platform identifiers (e.g., "2020/011739")
-            if (preg_match_all('/\b\d{4}\/\d{5,}\b/', $text, $matches)) {
-                $keywords = array_merge($keywords, $matches[0]);
-            }
-
-            // Extract line/route codes (e.g., "VCM-036", "DIV-123")
-            if (preg_match_all('/\b[A-Z]{2,4}-\d{2,4}\b/', $text, $matches)) {
-                $keywords = array_merge($keywords, $matches[0]);
-            }
-
-            // Extract expedition numbers (e.g., "AYTOZAM-SEIS-4420/2025")
-            if (preg_match_all('/\b[A-Z]+-[A-Z]+-\d+\/\d{4}\b/', $text, $matches)) {
-                $keywords = array_merge($keywords, $matches[0]);
-            }
-
-            // Extract NIF/CIF references
-            if (preg_match_all('/\b[A-Z]\d{7,8}[A-Z0-9]?\b/', $text, $matches)) {
-                $keywords = array_merge($keywords, $matches[0]);
+        if ($decision->links()) {
+            $document->setAccessRequest($decision->request);
+            $document->setMatchMethod($decision->matchMethod());
+            if ($decision->isCertain()) {
+                $recorded = $this->matcher->recordComplaintReference($decision->request, $analysis, $document);
+                if ($recorded !== null) {
+                    $metadata['matching']['complaintReference'] = $recorded;
+                }
             }
         }
 
-        // Also extract from original filename
-        $filename = $document->getOriginalFilename();
-        if (preg_match_all('/\b\d{4}\/\d{5,}\b/', $filename, $matches)) {
-            $keywords = array_merge($keywords, $matches[0]);
-        }
-        if (preg_match_all('/\b[A-Z]{2,4}-\d{2,4}\b/', $filename, $matches)) {
-            $keywords = array_merge($keywords, $matches[0]);
-        }
-
-        return array_unique($keywords);
+        $document->setAiMetadata($metadata);
     }
 }
