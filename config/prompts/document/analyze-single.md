@@ -29,6 +29,7 @@ Extrae la siguiente información en formato JSON:
     "hearing_days_type": "el tipo de días del trámite de audiencia: 'business' si son hábiles, 'calendar' si son naturales (null si no aplica)",
     "complianceDeadlineDate": "solo resolucion_reclamacion estimatoria: fecha límite concreta que la resolución da a la administración para cumplir/entregar la información, en formato YYYY-MM-DD (null si no fija fecha)",
     "compliancePeriod": "solo resolucion_reclamacion estimatoria: número de días o meses que la resolución da a la administración para cumplir (null si no fija plazo)",
+    "complaintReference": "solo documentos de fase de reclamación (reclamacion, acuse_recibo_reclamacion, inicio_tramitacion_reclamacion, alegaciones, resolucion_reclamacion…): referencia de la RECLAMACIÓN tal como aparece (p. ej. 'CTG 252/2026', '888/2026 CTPD', '2112/2026'); distinta del nº de expediente de la solicitud. null en otros tipos o si no consta",
     "compliancePeriodUnit": "unidad de compliancePeriod: 'business_days' si son hábiles o el texto no lo especifica, 'days' solo si dice expresamente naturales, 'months' si son meses (null si no aplica)"
 }
 

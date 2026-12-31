@@ -659,43 +659,69 @@ export default class extends Controller {
             : document.getElementById('keywordMatchList');
 
         if (list) {
-            list.innerHTML = documents.map(doc => `
-                <div class="p-4 rounded-xl bg-amber-50 border border-amber-200" data-document-id="${doc.id}">
+            // Proposal first, visible without scrolling: the provisional link
+            // and the signal that proposed it (stored matching audit). Other
+            // candidates below can be linked instead with one click.
+            list.innerHTML = documents.map(doc => {
+                const proposal = doc.proposal || (doc.accessRequest ? { title: doc.accessRequest.title, reasons: [] } : null);
+                const others = (doc.candidates || []).slice(0, 4);
+                return `
+                <div class="p-4 rounded-xl bg-amber-50 border border-amber-200" data-document-id="${this._esc(doc.id)}">
                     <div class="flex items-start gap-3">
                         <div class="w-10 h-10 rounded-lg bg-amber-100 flex items-center justify-center flex-shrink-0">
                             <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-600"></i>
                         </div>
                         <div class="flex-1 min-w-0">
-                            <p class="font-medium text-slate-800 truncate">${doc.name}</p>
+                            <p class="font-medium text-slate-800 truncate">${this._esc(doc.name)}</p>
                             <p class="text-sm text-slate-600 mt-1">
-                                Tipo: <span class="font-medium">${doc.typeLabel}</span>
+                                Tipo: <span class="font-medium">${this._esc(doc.typeLabel)}</span>
                             </p>
-                            ${doc.accessRequest ? `
-                                <p class="text-sm text-amber-700 mt-2">
-                                    <i data-lucide="link" class="w-3 h-3 inline mr-1"></i>
-                                    Asociado a: <span class="font-medium">${doc.accessRequest.title}</span>
-                                </p>
+                            ${proposal ? `
+                                <div class="mt-2 p-3 rounded-lg bg-white border border-amber-200" data-match-proposal>
+                                    <p class="text-xs font-semibold text-amber-700 uppercase tracking-wide">Coincidencia propuesta</p>
+                                    <p class="text-sm text-slate-800 font-medium mt-0.5">
+                                        <i data-lucide="link" class="w-3 h-3 inline mr-1"></i>${this._esc(proposal.title)}
+                                        ${proposal.score != null ? `<span class="text-xs text-slate-400 font-normal ml-1">· ${Math.round(proposal.score * 100)}%</span>` : ''}
+                                    </p>
+                                    ${this._reasonsHtml(proposal.reasons)}
+                                </div>
                             ` : ''}
                             <div class="flex gap-2 mt-3">
                                 <button type="button"
                                         class="btn btn-sm btn-success"
                                         data-action="click->file-uploader#confirmKeywordMatch"
-                                        data-document-id="${doc.id}">
+                                        data-document-id="${this._esc(doc.id)}">
                                     <i data-lucide="check" class="w-3 h-3 mr-1"></i>
                                     Confirmar
                                 </button>
                                 <button type="button"
                                         class="btn btn-sm btn-outline"
                                         data-action="click->file-uploader#rejectKeywordMatch"
-                                        data-document-id="${doc.id}">
+                                        data-document-id="${this._esc(doc.id)}">
                                     <i data-lucide="x" class="w-3 h-3 mr-1"></i>
                                     Rechazar
                                 </button>
                             </div>
+                            ${others.length ? `
+                                <div class="mt-3" data-match-alternatives>
+                                    <p class="text-xs text-slate-500 mb-1">Otras posibles coincidencias:</p>
+                                    ${others.map(c => `
+                                        <button type="button"
+                                                class="block w-full text-left text-sm px-2 py-1.5 rounded hover:bg-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-400"
+                                                data-action="click->file-uploader#linkKeywordAlternative"
+                                                data-document-id="${this._esc(doc.id)}"
+                                                data-request-id="${this._esc(c.requestId)}">
+                                            ${this._esc(c.title)} <span class="text-xs text-slate-400">· ${Math.round((c.score || 0) * 100)}%</span>
+                                            ${this._reasonsHtml(c.reasons)}
+                                        </button>
+                                    `).join('')}
+                                </div>
+                            ` : ''}
                         </div>
                     </div>
                 </div>
-            `).join('');
+            `;
+            }).join('');
 
             // Re-initialize Lucide icons
             if (window.lucide) {
@@ -724,6 +750,49 @@ export default class extends Controller {
     async rejectKeywordMatch(event) {
         const documentId = event.currentTarget.dataset.documentId;
         await this.updateKeywordMatch(documentId, 'reject');
+    }
+
+    async linkKeywordAlternative(event) {
+        const { documentId, requestId } = event.currentTarget.dataset;
+        if (!documentId || !requestId) return;
+        const ok = await this._linkDocument(documentId, requestId);
+        if (ok) {
+            const list = this.hasKeywordMatchListTarget ? this.keywordMatchListTarget : document.getElementById('keywordMatchList');
+            list?.querySelector(`[data-document-id="${CSS.escape(documentId)}"]`)?.remove();
+            if (list && list.children.length === 0) {
+                this.closeKeywordMatchModal();
+            }
+        }
+    }
+
+    async _linkDocument(documentId, requestId) {
+        try {
+            const response = await fetch(`/documentos/${documentId}/link`, {
+                method: 'POST',
+                body: JSON.stringify({ accessRequestId: requestId }),
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+            });
+            const result = await response.json();
+            if (response.ok) {
+                this.showToast(`Documento enlazado a "${result.accessRequest.title}"`, 'success');
+                this.triggerDashboardRefresh();
+                return true;
+            }
+            this.showToast(result.error || 'Error al enlazar documento', 'danger');
+        } catch (error) {
+            console.error('Error linking document:', error);
+            this.showToast('Error al enlazar documento', 'danger');
+        }
+        return false;
+    }
+
+    _esc(value) {
+        return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    _reasonsHtml(reasons) {
+        if (!reasons || reasons.length === 0) return '';
+        return `<p class="text-xs text-slate-500 mt-0.5" data-match-reasons>${reasons.map(r => this._esc(r)).join(' · ')}</p>`;
     }
 
     async updateKeywordMatch(documentId, action) {
@@ -850,6 +919,31 @@ export default class extends Controller {
     async loadOrphanRequests(doc) {
         const suggestedContainer = document.getElementById('suggestedRequests');
         const allContainer = document.getElementById('allRequests');
+
+        // "Posibles coincidencias" (server-side scoring, best first, with the
+        // signal) above everything else; the search and lists below stay as they were.
+        const candidatesContainer = document.getElementById('matchCandidates');
+        if (candidatesContainer) {
+            const candidates = (doc.candidates || []).slice(0, 5);
+            candidatesContainer.innerHTML = candidates.length ? `
+                <h3 class="text-sm font-semibold text-slate-500 uppercase tracking-wide mb-3">Posibles coincidencias</h3>
+                <div class="space-y-2 mb-6">
+                    ${candidates.map(c => `
+                        <button type="button"
+                                class="block w-full text-left p-3 rounded-xl border border-primary-200 bg-primary-50/40 hover:border-primary-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-400"
+                                data-action="click->file-uploader#selectOrphanRequest"
+                                data-request-id="${this._esc(c.requestId)}">
+                            <span class="flex items-start justify-between gap-3">
+                                <span class="font-medium text-sm text-slate-800">${this._esc(c.title)}</span>
+                                <span class="text-xs text-primary-700 flex-shrink-0">${Math.round((c.score || 0) * 100)}%</span>
+                            </span>
+                            <span class="block text-xs text-slate-500 mt-0.5">${this._esc(c.publicBodyName)}${c.sentAt ? ' · ' + this._esc(c.sentAt) : ''}${c.externalId ? ' · #' + this._esc(c.externalId) : ''}${c.complaintReference ? ' · Recl. ' + this._esc(c.complaintReference) : ''}</span>
+                            ${this._reasonsHtml(c.reasons)}
+                        </button>
+                    `).join('')}
+                </div>
+            ` : '';
+        }
 
         // Build suggestion filters from AI metadata
         const publicBody = doc.publicBodyName || '';

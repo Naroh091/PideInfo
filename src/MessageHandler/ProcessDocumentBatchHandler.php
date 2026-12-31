@@ -12,6 +12,7 @@ use App\Service\AI\DocumentAgent\AgenticDocumentAnalyzer;
 use App\Service\Complaint\SuccessAnalysisWarmer;
 use App\Service\Document\AccessRequestMatcher;
 use App\Service\Document\DocumentEffectsApplier;
+use App\Service\Document\Matching\MatchDecision;
 use App\Service\UserNotificationManager;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
@@ -26,7 +27,9 @@ use Symfony\Component\Messenger\MessageBusInterface;
  * REG (justificante + solicitud juntos): al analizar el doc 2, el doc 1 ya
  * consta como solicitud. En cuanto un análisis identifica el expediente
  * (matchedRequestId / referencia), el resto del lote se analiza con el
- * inventario real.
+ * inventario real. La jerarquía de match es la misma que en el single
+ * (AccessRequestMatcher::matchStrict por documento + matchSemantic sobre el
+ * análisis compartido): ver docs/document-processing.md, «Match».
  */
 #[AsMessageHandler]
 final class ProcessDocumentBatchHandler
@@ -69,12 +72,14 @@ final class ProcessDocumentBatchHandler
         // PRE-MATCH (sin IA): documento ya enlazado o expedienteRef del portal.
         $accessRequest = null;
         $matchMethod = null;
+        $decision = null;
         foreach ($documents as $document) {
             if ($document->getAccessRequest()) {
                 $accessRequest = $document->getAccessRequest();
                 break;
             }
         }
+        $preLinked = $accessRequest !== null;
         if ($accessRequest === null) {
             $sourceRef = $documents[0]->getSourceMetadata()['expedienteRef'] ?? null;
             $accessRequest = $this->matcher->matchByReferences($user, [$sourceRef]);
@@ -86,6 +91,8 @@ final class ProcessDocumentBatchHandler
         try {
             /** @var array<int, array<string, mixed>> $perDocAnalyses índice → análisis (solo docs analizados con éxito) */
             $perDocAnalyses = [];
+            $ambiguous = null;
+            $demotedAgentId = null;
 
             foreach ($documents as $index => $document) {
                 $siblings = $this->buildBatchSiblings($documents, $perDocAnalyses, $index);
@@ -130,10 +137,18 @@ final class ProcessDocumentBatchHandler
                 // Resolución temprana del expediente: si este análisis lo
                 // identifica, los siguientes documentos del lote se analizan
                 // ya con el inventario real.
+                // Same strict levels as the single handler (reference →
+                // agentic), via AccessRequestMatcher::matchStrict.
                 if ($accessRequest === null) {
-                    $accessRequest = $this->resolveFromAnalysis($user, $docAnalysis);
-                    if ($accessRequest) {
-                        $matchMethod = Document::MATCH_REFERENCE;
+                    $strict = $this->matcher->matchStrict($user, $document, $docAnalysis);
+                    if ($strict->links()) {
+                        $accessRequest = $strict->request;
+                        $matchMethod = $strict->matchMethod();
+                        $decision = $strict;
+                    } elseif ($strict->level === MatchDecision::LEVEL_AMBIGUOUS) {
+                        $ambiguous ??= $strict;
+                    } elseif ($strict->extra('agentDemoted') !== null) {
+                        $demotedAgentId ??= $strict->extra('agentDemoted')['requestId'] ?? null;
                     }
                 }
             }
@@ -147,15 +162,25 @@ final class ProcessDocumentBatchHandler
             // conserva la semántica del antiguo campo shared del prompt multi.
             $shared = $this->pickSharedAnalysis($perDocAnalyses);
 
-            // POST-MATCH y creación automática
+            // POST-MATCH: a reference shared by several requests is a doubt
+            // (never a blind pick); otherwise the content levels on `shared`,
+            // the same function as the single handler.
             if ($accessRequest === null) {
-                $accessRequest = $this->matcher->matchByKeywords($user, $shared);
-                if ($accessRequest) {
-                    $matchMethod = Document::MATCH_KEYWORDS;
+                $firstIndex = array_key_first($perDocAnalyses);
+                $decision = $ambiguous
+                    ?? $this->matcher->matchSemantic($user, $shared, $documents[$firstIndex], $demotedAgentId);
+                if ($decision->links()) {
+                    $accessRequest = $decision->request;
+                    $matchMethod = $decision->matchMethod();
+                }
+            }
+            if ($decision !== null) {
+                foreach (array_keys($perDocAnalyses) as $index) {
+                    $this->mergeMatchingAudit($documents[$index], $decision->toAudit());
                 }
             }
 
-            if ($accessRequest === null) {
+            if ($accessRequest === null && $decision?->level !== MatchDecision::LEVEL_AMBIGUOUS) {
                 $accessRequest = $this->createIfRequestInBatch($user, $documents, $perDocAnalyses, $shared);
                 if ($accessRequest) {
                     $matchMethod = Document::MATCH_CREATED;
@@ -182,6 +207,16 @@ final class ProcessDocumentBatchHandler
                 // applier as the single-doc handler, so both paths stay in parity.
                 foreach ($perDocAnalyses as $index => $docAnalysis) {
                     $this->effectsApplier->apply($accessRequest, $documents[$index], $docAnalysis);
+                }
+
+                // Certain link: feed back complaint references (never overwrite).
+                if ($preLinked || in_array($matchMethod, [Document::MATCH_REFERENCE, Document::MATCH_SEMANTIC], true)) {
+                    foreach ($perDocAnalyses as $index => $docAnalysis) {
+                        $recorded = $this->matcher->recordComplaintReference($accessRequest, $docAnalysis, $documents[$index]);
+                        if ($recorded !== null) {
+                            $this->mergeMatchingAudit($documents[$index], ['complaintReference' => $recorded]);
+                        }
+                    }
                 }
             }
 
@@ -267,27 +302,12 @@ final class ProcessDocumentBatchHandler
         return $siblings;
     }
 
-    /**
-     * Intenta resolver el expediente a partir de un análisis: primero el
-     * matchedRequestId propuesto por el agente (validando propietario),
-     * después la referencia extraída.
-     *
-     * @param array<string, mixed> $analysis
-     */
-    private function resolveFromAnalysis($user, array $analysis): ?AccessRequest
+    /** @param array<string, mixed> $audit */
+    private function mergeMatchingAudit(Document $document, array $audit): void
     {
-        $matchedRequestId = $analysis['matchedRequestId'] ?? null;
-        if ($matchedRequestId) {
-            $matched = $this->accessRequestRepository->find($matchedRequestId);
-            if ($matched && $matched->getUser() === $user) {
-                $this->logger->info('Matched request agentically (batch)', [
-                    'accessRequestId' => (string) $matched->getId(),
-                ]);
-                return $matched;
-            }
-        }
-
-        return $this->matcher->matchByReferences($user, [$analysis['referenceNumber'] ?? null]);
+        $metadata = $document->getAiMetadata() ?? [];
+        $metadata['matching'] = array_merge($metadata['matching'] ?? [], $audit);
+        $document->setAiMetadata($metadata);
     }
 
     /**

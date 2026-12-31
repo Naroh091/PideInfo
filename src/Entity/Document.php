@@ -14,7 +14,14 @@ use Symfony\Component\Uid\Uuid;
 class Document
 {
     public const MATCH_REFERENCE = 'reference';
+    /**
+     * Provisional link pending user confirmation (verification modal). Since
+     * the semantic matcher it also covers "suggested" content matches in
+     * [LOW, HIGH) — the value is kept for the JS/repository contract.
+     */
     public const MATCH_KEYWORDS = 'keywords';
+    /** Strong content match (RequestMatchScorer ≥ HIGH with margin): linked without modal, score audited in aiMetadata['matching']. */
+    public const MATCH_SEMANTIC = 'semantic';
     public const MATCH_CREATED = 'created';
 
     public const SOURCE_UPLOAD = 'upload';

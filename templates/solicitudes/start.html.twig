@@ -256,6 +256,8 @@
                                 </div>
                             </div>
                             <div class="flex-1 overflow-y-auto px-6 py-5 space-y-8">
+                                {# Posibles coincidencias (candidates[] del JSON de estado, ordenados por score) — siempre antes de la lista completa #}
+                                <div id="matchCandidates" data-match-candidates aria-live="polite"></div>
                                 <div id="suggestedRequests"></div>
                                 <div id="allRequests">
                                     <div class="text-center py-8">
